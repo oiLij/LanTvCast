@@ -7,13 +7,20 @@ import com.oilij.lantvcast.model.DlnaDevice;
 import com.oilij.lantvcast.model.MediaItem;
 import com.oilij.lantvcast.model.PlaybackState;
 
+import java.util.Collections;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 
 public final class DlnaCastEngine implements CastEngine {
+
+    private static final long MIN_PENDING_RESUME_MS = 5_000L;
+    private static final int MAX_RESUME_ATTEMPTS = 3;
+    private static final long RESUME_RETRY_INTERVAL_MS = 1_500L;
+    private static final int MAX_CONSECUTIVE_POLL_FAILURES = 2;
 
     private final ExecutorService commandExecutor = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "LanTvCast-DlnaCmd");
@@ -26,6 +33,8 @@ public final class DlnaCastEngine implements CastEngine {
         return t;
     });
 
+    private final AtomicLong sessionCounter = new AtomicLong(0L);
+
     private volatile DlnaDevice targetDevice;
     private volatile PlaybackStateListener listener;
     private volatile boolean active = false;
@@ -34,6 +43,14 @@ public final class DlnaCastEngine implements CastEngine {
     private volatile long durationMs = 0L;
     private volatile int volumePercent = 50;
     private volatile String statusText = "Idle";
+
+    private volatile long pendingResumeMs = 0L;
+    private volatile int resumeAttempts = 0;
+    private volatile long lastResumeAttemptWallMs = 0L;
+    private volatile boolean sawPlaying = false;
+    private volatile long lastPlayingPositionMs = 0L;
+    private volatile int consecutivePollFailures = 0;
+
     private ScheduledFuture<?> pollFuture;
 
     public void setTargetDevice(DlnaDevice device) {
@@ -50,28 +67,44 @@ public final class DlnaCastEngine implements CastEngine {
     }
 
     @Override
-    public void start(MediaItem item, String streamUrl) {
+    public void start(MediaItem item, String streamUrl, long startPositionMs) {
         DlnaDevice device = this.targetDevice;
         if (device == null || item == null || streamUrl == null || streamUrl.isEmpty()) {
-            emitState(false, false, 0L, 0L, volumePercent, "Select a DLNA TV first", "");
+            emitState(false, false, 0L, 0L, volumePercent, "Select a DLNA TV first", "", false);
             return;
         }
 
+        final long gen = sessionCounter.incrementAndGet();
         stopPolling();
         active = true;
         playing = false;
         positionMs = 0L;
         durationMs = 0L;
+        pendingResumeMs = startPositionMs >= MIN_PENDING_RESUME_MS ? startPositionMs : 0L;
+        resumeAttempts = 0;
+        lastResumeAttemptWallMs = 0L;
+        sawPlaying = false;
+        lastPlayingPositionMs = 0L;
+        consecutivePollFailures = 0;
+
         emitState(true, false, 0L, 0L, volumePercent,
-                "Connecting to " + device.getFriendlyName() + "…", device.getFriendlyName());
+                "Connecting to " + device.getFriendlyName() + "…",
+                device.getFriendlyName(), pendingResumeMs >= MIN_PENDING_RESUME_MS);
 
         commandExecutor.execute(() -> {
+            if (sessionCounter.get() != gen || !active) {
+                return;
+            }
             String avUrl = device.getAvTransportControlUrl();
             try {
                 try {
                     SoapClient.stop(avUrl);
                 } catch (Exception ignored) {
                     // Best-effort reset before SetAVTransportURI.
+                }
+
+                if (sessionCounter.get() != gen || !active) {
+                    return;
                 }
 
                 try {
@@ -84,17 +117,26 @@ public final class DlnaCastEngine implements CastEngine {
                     }
                 }
 
+                if (sessionCounter.get() != gen || !active) {
+                    return;
+                }
+
                 SoapClient.play(avUrl);
                 playing = true;
                 emitState(true, true, positionMs, durationMs, volumePercent,
-                        "Casting to " + device.getFriendlyName(), device.getFriendlyName());
-                startPolling();
+                        "Casting to " + device.getFriendlyName(),
+                        device.getFriendlyName(), pendingResumeMs >= MIN_PENDING_RESUME_MS);
+                startPolling(gen);
             } catch (Exception ex) {
+                if (sessionCounter.get() != gen) {
+                    return;
+                }
                 active = false;
                 playing = false;
+                pendingResumeMs = 0L;
                 String msg = ex.getMessage() != null ? ex.getMessage() : "DLNA playback error";
                 emitState(false, false, 0L, 0L, volumePercent,
-                        "DLNA Error: " + msg, device.getFriendlyName());
+                        "DLNA Error: " + msg, device.getFriendlyName(), false);
             }
         });
     }
@@ -103,7 +145,9 @@ public final class DlnaCastEngine implements CastEngine {
     public void play() {
         DlnaDevice device = this.targetDevice;
         if (!active || device == null) return;
+        final long gen = sessionCounter.get();
         commandExecutor.execute(() -> {
+            if (sessionCounter.get() != gen || !active) return;
             try {
                 SoapClient.play(device.getAvTransportControlUrl());
                 playing = true;
@@ -118,7 +162,9 @@ public final class DlnaCastEngine implements CastEngine {
     public void pause() {
         DlnaDevice device = this.targetDevice;
         if (!active || device == null) return;
+        final long gen = sessionCounter.get();
         commandExecutor.execute(() -> {
+            if (sessionCounter.get() != gen || !active) return;
             try {
                 SoapClient.pause(device.getAvTransportControlUrl());
                 playing = false;
@@ -134,10 +180,16 @@ public final class DlnaCastEngine implements CastEngine {
         DlnaDevice device = this.targetDevice;
         if (!active || device == null) return;
         long clamped = Math.max(0L, targetPositionMs);
+        // Manual seek overrides any pending auto-resume target.
+        pendingResumeMs = 0L;
+        resumeAttempts = 0;
+        final long gen = sessionCounter.get();
         commandExecutor.execute(() -> {
+            if (sessionCounter.get() != gen || !active) return;
             try {
                 SoapClient.seek(device.getAvTransportControlUrl(), clamped);
                 positionMs = clamped;
+                lastPlayingPositionMs = clamped;
                 publishCurrentState(playing ? "Playing on " + device.getFriendlyName() : "Paused");
             } catch (Exception ex) {
                 publishCurrentState("Seek failed: " + ex.getMessage());
@@ -150,7 +202,9 @@ public final class DlnaCastEngine implements CastEngine {
         DlnaDevice device = this.targetDevice;
         if (!active || device == null) return;
         int clamped = Math.max(0, Math.min(100, percent));
+        final long gen = sessionCounter.get();
         commandExecutor.execute(() -> {
+            if (sessionCounter.get() != gen || !active) return;
             try {
                 if (!device.getRenderingControlUrl().isEmpty()) {
                     SoapClient.setVolume(device.getRenderingControlUrl(), clamped);
@@ -164,6 +218,7 @@ public final class DlnaCastEngine implements CastEngine {
 
     @Override
     public void stop() {
+        sessionCounter.incrementAndGet();
         stopPolling();
         DlnaDevice device = this.targetDevice;
         boolean wasActive = active;
@@ -171,6 +226,11 @@ public final class DlnaCastEngine implements CastEngine {
         playing = false;
         positionMs = 0L;
         durationMs = 0L;
+        pendingResumeMs = 0L;
+        resumeAttempts = 0;
+        sawPlaying = false;
+        lastPlayingPositionMs = 0L;
+        consecutivePollFailures = 0;
         if (wasActive && device != null) {
             commandExecutor.execute(() -> {
                 try {
@@ -180,7 +240,7 @@ public final class DlnaCastEngine implements CastEngine {
             });
         }
         emitState(false, false, 0L, 0L, volumePercent, "Idle",
-                device != null ? device.getFriendlyName() : "");
+                device != null ? device.getFriendlyName() : "", false);
     }
 
     @Override
@@ -193,10 +253,10 @@ public final class DlnaCastEngine implements CastEngine {
         this.listener = listener;
     }
 
-    private void startPolling() {
+    private void startPolling(long gen) {
         stopPolling();
         pollFuture = pollExecutor.scheduleWithFixedDelay(
-                this::pollOnce, 1000L, 1000L, TimeUnit.MILLISECONDS);
+                () -> pollOnce(gen), 1000L, 1000L, TimeUnit.MILLISECONDS);
     }
 
     private void stopPolling() {
@@ -207,40 +267,99 @@ public final class DlnaCastEngine implements CastEngine {
         }
     }
 
-    private void pollOnce() {
+    private void pollOnce(long gen) {
         DlnaDevice device = this.targetDevice;
-        if (!active || device == null) {
+        if (sessionCounter.get() != gen || !active || device == null) {
             return;
         }
+        String avUrl = device.getAvTransportControlUrl();
         try {
-            SoapClient.PositionInfo pos = SoapClient.getPositionInfo(device.getAvTransportControlUrl());
+            SoapClient.PositionInfo pos = SoapClient.getPositionInfo(avUrl);
+            if (sessionCounter.get() != gen || !active) {
+                return;
+            }
             if (pos.durationMs > 0L) {
                 durationMs = pos.durationMs;
             }
             positionMs = pos.relTimeMs;
 
-            String transport = SoapClient.getTransportInfo(device.getAvTransportControlUrl());
-            if ("PLAYING".equalsIgnoreCase(transport)) {
+            String transport = SoapClient.getTransportInfo(avUrl);
+            if (sessionCounter.get() != gen || !active) {
+                return;
+            }
+            consecutivePollFailures = 0;
+
+            boolean isTransportPlaying = "PLAYING".equalsIgnoreCase(transport);
+            if (isTransportPlaying || positionMs > 0L) {
+                sawPlaying = true;
+            }
+
+            // Auto-resume seek once TV enters PLAYING or begins advancing RelTime.
+            long targetResume = this.pendingResumeMs;
+            if (targetResume >= MIN_PENDING_RESUME_MS && (isTransportPlaying || positionMs > 0L)) {
+                long nowWall = System.currentTimeMillis();
+                if (lastResumeAttemptWallMs == 0L || (nowWall - lastResumeAttemptWallMs) >= RESUME_RETRY_INTERVAL_MS) {
+                    lastResumeAttemptWallMs = nowWall;
+                    try {
+                        SoapClient.seek(avUrl, targetResume);
+                        positionMs = targetResume;
+                        lastPlayingPositionMs = targetResume;
+                        pendingResumeMs = 0L;
+                        resumeAttempts = 0;
+                    } catch (Exception seekEx) {
+                        resumeAttempts++;
+                        if (resumeAttempts >= MAX_RESUME_ATTEMPTS) {
+                            pendingResumeMs = 0L;
+                            resumeAttempts = 0;
+                        }
+                    }
+                }
+            }
+
+            if (isTransportPlaying) {
                 playing = true;
-                statusText = "Playing on " + device.getFriendlyName();
+                if (pendingResumeMs == 0L && positionMs > 0L) {
+                    lastPlayingPositionMs = positionMs;
+                }
+                statusText = pendingResumeMs >= MIN_PENDING_RESUME_MS
+                        ? "Resuming on " + device.getFriendlyName() + "…"
+                        : "Playing on " + device.getFriendlyName();
             } else if ("PAUSED_PLAYBACK".equalsIgnoreCase(transport)) {
                 playing = false;
                 statusText = "Paused on " + device.getFriendlyName();
             } else if ("TRANSITIONING".equalsIgnoreCase(transport)) {
                 statusText = "Buffering on " + device.getFriendlyName() + "…";
-            } else if ("STOPPED".equalsIgnoreCase(transport) && durationMs > 0L && positionMs >= durationMs - 2000L) {
-                playing = false;
-                statusText = "Finished on " + device.getFriendlyName();
+            } else if ("STOPPED".equalsIgnoreCase(transport)
+                    || "NO_MEDIA_PRESENT".equalsIgnoreCase(transport)) {
+                if (sawPlaying) {
+                    boolean reachedEnd = durationMs > 10_000L
+                            && (positionMs >= durationMs - 6_000L
+                            || lastPlayingPositionMs >= durationMs - 6_000L);
+                    playing = false;
+                    active = false;
+                    pendingResumeMs = 0L;
+                    stopPolling();
+                    if (reachedEnd) {
+                        statusText = "Finished on " + device.getFriendlyName();
+                        emitState(false, false, durationMs, durationMs, volumePercent,
+                                statusText, device.getFriendlyName(), false);
+                        PlaybackStateListener l = this.listener;
+                        if (l != null) {
+                            l.onPlaybackCompleted(CastMode.DLNA_PUSH);
+                        }
+                    } else {
+                        statusText = "Stopped on " + device.getFriendlyName();
+                        emitState(false, false, lastPlayingPositionMs, durationMs, volumePercent,
+                                statusText, device.getFriendlyName(), false);
+                    }
+                    return;
+                }
             }
 
             if (!device.getRenderingControlUrl().isEmpty()) {
                 try {
                     int vol = SoapClient.getVolume(device.getRenderingControlUrl());
-                    if (vol >= 0) {
-                        volumePercent = vol;
-                    } else {
-                        volumePercent = -1;
-                    }
+                    volumePercent = vol >= 0 ? vol : -1;
                 } catch (Exception ignored) {
                     volumePercent = -1;
                 }
@@ -249,15 +368,31 @@ public final class DlnaCastEngine implements CastEngine {
             }
 
             emitState(active, playing, positionMs, durationMs, volumePercent,
-                    statusText, device.getFriendlyName());
-        } catch (Exception ignored) {
+                    statusText, device.getFriendlyName(), pendingResumeMs >= MIN_PENDING_RESUME_MS);
+        } catch (Exception ex) {
+            if (sessionCounter.get() != gen || !active) {
+                return;
+            }
+            consecutivePollFailures++;
+            if (consecutivePollFailures >= MAX_CONSECUTIVE_POLL_FAILURES) {
+                stopPolling();
+                active = false;
+                playing = false;
+                pendingResumeMs = 0L;
+                PlaybackStateListener l = this.listener;
+                String msg = ex.getMessage() != null ? ex.getMessage() : "TV unreachable";
+                if (l != null) {
+                    l.onConnectionLost(CastMode.DLNA_PUSH, msg);
+                }
+            }
         }
     }
 
     private void publishCurrentState(String text) {
         DlnaDevice device = this.targetDevice;
         emitState(active, playing, positionMs, durationMs, volumePercent,
-                text, device != null ? device.getFriendlyName() : "");
+                text, device != null ? device.getFriendlyName() : "",
+                pendingResumeMs >= MIN_PENDING_RESUME_MS);
     }
 
     private void emitState(
@@ -267,12 +402,14 @@ public final class DlnaCastEngine implements CastEngine {
             long durMs,
             int volPct,
             String text,
-            String target) {
+            String target,
+            boolean isPendingResume) {
         this.statusText = text;
         PlaybackStateListener l = this.listener;
         if (l != null) {
             l.onPlaybackStateChanged(new PlaybackState(
-                    isActive, isPlaying, posMs, durMs, volPct, text, target, CastMode.DLNA_PUSH));
+                    isActive, isPlaying, posMs, durMs, volPct, text, target,
+                    CastMode.DLNA_PUSH, Collections.emptyList(), -1, 1.0f, false, isPendingResume));
         }
     }
 }

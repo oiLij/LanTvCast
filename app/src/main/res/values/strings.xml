@@ -9,11 +9,28 @@
     <string name="battery_allow">Allow</string>
     <string name="battery_dismiss">Dismiss</string>
 
-    <!-- Media card -->
+    <!-- Continue Watching (Recent 5) -->
+    <string name="continue_watching_title">Continue Watching</string>
+    <string name="resume_progress_fmt">Resume %1$s / %2$s</string>
+    <string name="resume_short_fmt">Resume %1$s</string>
+    <string name="watched_label">Watched</string>
+    <string name="recently_played_label">Recently played</string>
+    <string name="start_over">Start Over</string>
+    <string name="recent_file_unavailable">Video file not found or permission expired</string>
+
+    <!-- Media card & Queue -->
     <string name="media_section_title">Movie Source</string>
     <string name="pick_video">Pick Video</string>
+    <string name="pick_files">Pick Files</string>
+    <string name="pick_folder">Pick Folder</string>
+    <string name="scanning_folder">Scanning folder for videos…</string>
+    <string name="no_videos_in_folder">No video files found in selected folder</string>
+    <string name="queue_count_fmt">Queue (%1$d files)</string>
+    <string name="queue_single_fmt">Queue (1 file)</string>
+    <string name="auto_next">Auto-Next</string>
+    <string name="playing_badge">Playing</string>
     <string name="no_video_selected">No video selected</string>
-    <string name="no_video_hint">Tap Pick Video or share a movie to LanTvCast</string>
+    <string name="no_video_hint">Pick files, choose a folder, or share a movie to LanTvCast</string>
 
     <!-- Mode selector -->
     <string name="mode_section_title">Cast Mode</string>
@@ -52,6 +69,8 @@
     <string name="remote_section_title">Live Remote Control</string>
     <string name="idle_status">Idle — pick a movie and start casting</string>
     <string name="zero_time">00:00:00</string>
+    <string name="prev_track">Previous</string>
+    <string name="next_track">Next</string>
     <string name="seek_back_15">-15s</string>
     <string name="seek_fwd_15">+15s</string>
     <string name="play_pause">Play or Pause</string>

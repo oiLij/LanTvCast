@@ -100,6 +100,10 @@ public final class MediaItem {
             return "video/quicktime";
         } else if (lower.endsWith(".ts") || lower.endsWith(".m2ts")) {
             return "video/mp2t";
+        } else if (lower.endsWith(".flv")) {
+            return "video/x-flv";
+        } else if (lower.endsWith(".wmv")) {
+            return "video/x-ms-wmv";
         }
         if (fallback != null && fallback.startsWith("video/")) {
             return fallback;
@@ -124,6 +128,8 @@ public final class MediaItem {
             if (lower.contains("msvideo")) return "avi";
             if (lower.contains("quicktime")) return "mov";
             if (lower.contains("mp2t")) return "ts";
+            if (lower.contains("flv")) return "flv";
+            if (lower.contains("wmv")) return "wmv";
         }
         return "mp4";
     }

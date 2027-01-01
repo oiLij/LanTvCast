@@ -203,6 +203,18 @@ public final class HttpRangeServer {
                 long lastSeq = parseQueryLong(query, "lastSeq", 0L);
                 String json = webReceiverState.buildPollResponseJson(lastSeq);
                 writeSimpleResponse(out, 200, "OK", "application/json; charset=utf-8", json);
+            } else if ("GET".equals(method) && "/api/queue".equals(path)) {
+                String json = webReceiverState.buildQueueJson();
+                writeSimpleResponse(out, 200, "OK", "application/json; charset=utf-8", json);
+            } else if ("POST".equals(method) && "/api/select".equals(path)) {
+                int contentLength = parseIntSafe(headers.get("content-length"), 0);
+                String body = readBody(in, Math.min(contentLength, MAX_POST_BODY_BYTES));
+                boolean ok = webReceiverState.handleSelectJson(body);
+                if (ok) {
+                    writeSimpleResponse(out, 200, "OK", "application/json; charset=utf-8", "{\"ok\":true}");
+                } else {
+                    writeSimpleResponse(out, 400, "Bad Request", "application/json; charset=utf-8", "{\"ok\":false}");
+                }
             } else if ("POST".equals(method) && "/api/report".equals(path)) {
                 int contentLength = parseIntSafe(headers.get("content-length"), 0);
                 String body = readBody(in, Math.min(contentLength, MAX_POST_BODY_BYTES));

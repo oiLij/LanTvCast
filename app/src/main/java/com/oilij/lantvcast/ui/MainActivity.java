@@ -1,6 +1,7 @@
 package com.oilij.lantvcast.ui;
 
 import android.Manifest;
+import android.annotation.SuppressLint;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.ComponentName;
@@ -20,8 +21,11 @@ import android.os.PowerManager;
 import android.provider.Settings;
 import android.view.Display;
 import android.view.LayoutInflater;
+import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -39,6 +43,7 @@ import com.google.android.material.card.MaterialCardView;
 import com.google.android.material.chip.Chip;
 import com.google.android.material.color.MaterialColors;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
+import com.google.android.material.materialswitch.MaterialSwitch;
 import com.google.android.material.progressindicator.LinearProgressIndicator;
 import com.google.android.material.textfield.TextInputEditText;
 import com.oilij.lantvcast.R;
@@ -47,17 +52,22 @@ import com.oilij.lantvcast.engine.miracast.MiracastSplitEngine;
 import com.oilij.lantvcast.model.AudioTrackOption;
 import com.oilij.lantvcast.model.CastMode;
 import com.oilij.lantvcast.model.DlnaDevice;
+import com.oilij.lantvcast.model.HistoryEntry;
 import com.oilij.lantvcast.model.MediaItem;
 import com.oilij.lantvcast.model.PlaybackState;
 import com.oilij.lantvcast.net.NetworkUtils;
 import com.oilij.lantvcast.prefs.CastPrefs;
+import com.oilij.lantvcast.prefs.PlaybackHistoryStore;
 import com.oilij.lantvcast.server.WebReceiverState;
 import com.oilij.lantvcast.service.CastService;
 import com.oilij.lantvcast.util.MediaUriHelper;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 public final class MainActivity extends AppCompatActivity implements CastService.ServiceStateObserver {
 
@@ -66,12 +76,16 @@ public final class MainActivity extends AppCompatActivity implements CastService
     private static final String[] SPEED_LABELS = {"0.75x", "1.0x", "1.25x", "1.5x", "2.0x"};
 
     private CastPrefs prefs;
+    private PlaybackHistoryStore fallbackHistoryStore;
     private CastService castService;
     private boolean serviceBound = false;
     private boolean batteryBannerDismissed = false;
+    private boolean autoScanTriggered = false;
 
     private CastMode selectedMode = CastMode.DLNA_PUSH;
     private MediaItem pendingMediaItem;
+    private List<MediaItem> pendingQueue = new ArrayList<>();
+    private int pendingQueueIndex = -1;
     private final List<DlnaDevice> discoveredDevices = new ArrayList<>();
     private DlnaDevice selectedDevice;
 
@@ -80,6 +94,11 @@ public final class MainActivity extends AppCompatActivity implements CastService
     private long latestDurationMs = 0L;
     private PlaybackState latestPlaybackState = PlaybackState.idle(CastMode.DLNA_PUSH);
 
+    private final ExecutorService ioExecutor = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "LanTvCast-UiIo");
+        t.setDaemon(true);
+        return t;
+    });
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
     private final Runnable statsTicker = new Runnable() {
         @Override
@@ -95,11 +114,22 @@ public final class MainActivity extends AppCompatActivity implements CastService
     private MaterialButton btnDismissBattery;
     private MaterialButton btnAllowBattery;
 
-    // Media card
+    // Continue Watching (Last 5)
+    private MaterialCardView cardContinueWatching;
+    private LinearLayout llRecentList;
+
+    // Media & Queue card
     private MaterialButton btnPickVideo;
+    private MaterialButton btnPickFolder;
+    private LinearProgressIndicator progressFolderScan;
     private TextView tvFileName;
     private TextView tvFileSize;
     private Chip chipMime;
+    private View layoutQueueSection;
+    private TextView tvQueueHeader;
+    private MaterialSwitch switchAutoNext;
+    private ScrollView scrollQueueContainer;
+    private LinearLayout llQueueList;
 
     // Mode selector cards
     private MaterialCardView cardModeDlna;
@@ -139,10 +169,12 @@ public final class MainActivity extends AppCompatActivity implements CastService
     private SeekBar seekBarPosition;
     private TextView tvElapsed;
     private TextView tvDuration;
+    private MaterialButton btnPrevTrack;
     private MaterialButton btnSeekBack;
     private MaterialButton btnPlayPause;
     private MaterialButton btnSeekFwd;
     private MaterialButton btnStop;
+    private MaterialButton btnNextTrack;
     private SeekBar seekBarVolume;
     private TextView tvVolumePercent;
     private View layoutExtraControls;
@@ -151,10 +183,17 @@ public final class MainActivity extends AppCompatActivity implements CastService
     private MaterialButton btnAspectRatio;
     private TextView tvDlnaRemoteHint;
 
-    private final ActivityResultLauncher<String[]> openVideoLauncher =
-            registerForActivityResult(new ActivityResultContracts.OpenDocument(), uri -> {
-                if (uri != null) {
-                    loadVideoUri(uri);
+    private final ActivityResultLauncher<String[]> openVideosLauncher =
+            registerForActivityResult(new ActivityResultContracts.OpenMultipleDocuments(), uris -> {
+                if (uris != null && !uris.isEmpty()) {
+                    loadVideoUris(uris);
+                }
+            });
+
+    private final ActivityResultLauncher<Uri> openFolderLauncher =
+            registerForActivityResult(new ActivityResultContracts.OpenDocumentTree(), treeUri -> {
+                if (treeUri != null) {
+                    scanFolderTree(treeUri);
                 }
             });
 
@@ -171,12 +210,22 @@ public final class MainActivity extends AppCompatActivity implements CastService
             serviceBound = true;
             castService.addObserver(MainActivity.this);
 
-            if (pendingMediaItem != null) {
+            if (!pendingQueue.isEmpty()) {
+                castService.setQueue(pendingQueue, Math.max(0, pendingQueueIndex));
+            } else if (!castService.getQueue().isEmpty()) {
+                pendingQueue = castService.getQueue();
+                pendingQueueIndex = castService.getCurrentQueueIndex();
+                pendingMediaItem = castService.getCurrentMediaItem();
+                renderMediaItem(pendingMediaItem);
+                renderQueueList(pendingQueue, pendingQueueIndex);
+            } else if (pendingMediaItem != null) {
                 castService.setMediaItem(pendingMediaItem);
             } else if (castService.getCurrentMediaItem() != null) {
                 pendingMediaItem = castService.getCurrentMediaItem();
                 renderMediaItem(pendingMediaItem);
             }
+
+            switchAutoNext.setChecked(castService.isAutoAdvanceEnabled());
 
             if (castService.getSelectedDlnaDevice() != null) {
                 selectedDevice = castService.getSelectedDlnaDevice();
@@ -187,8 +236,10 @@ public final class MainActivity extends AppCompatActivity implements CastService
             if (selectedMode == CastMode.DLNA_PUSH || selectedMode == CastMode.WEB_RECEIVER) {
                 castService.ensureHttpServerStarted();
             }
+            renderHistoryList(getActiveHistoryStore().getRecent(5));
             refreshNetworkAndServerStatus();
             refreshMiracastUi();
+            maybeAutoDetectDlnaTv();
         }
 
         @Override
@@ -205,11 +256,13 @@ public final class MainActivity extends AppCompatActivity implements CastService
         configureSystemBarIcons();
 
         prefs = new CastPrefs(this);
+        fallbackHistoryStore = new PlaybackHistoryStore(this);
         selectedMode = prefs.getLastWorkingMode();
 
         bindViews();
         wireListeners();
         selectMode(selectedMode);
+        renderHistoryList(fallbackHistoryStore.getRecent(5));
 
         String savedIp = prefs.getLastTvIp();
         if (!savedIp.isEmpty() && etManualIp != null) {
@@ -245,6 +298,11 @@ public final class MainActivity extends AppCompatActivity implements CastService
         updateBatteryBannerVisibility();
         refreshNetworkAndServerStatus();
         refreshMiracastUi();
+        renderHistoryList(getActiveHistoryStore().getRecent(5));
+        if (!pendingQueue.isEmpty()) {
+            renderQueueList(pendingQueue, pendingQueueIndex);
+        }
+        maybeAutoDetectDlnaTv();
         uiHandler.removeCallbacks(statsTicker);
         uiHandler.post(statsTicker);
     }
@@ -262,7 +320,12 @@ public final class MainActivity extends AppCompatActivity implements CastService
             unbindService(serviceConnection);
             serviceBound = false;
         }
+        ioExecutor.shutdownNow();
         super.onDestroy();
+    }
+
+    private PlaybackHistoryStore getActiveHistoryStore() {
+        return castService != null ? castService.getHistoryStore() : fallbackHistoryStore;
     }
 
     private void bindViews() {
@@ -271,10 +334,20 @@ public final class MainActivity extends AppCompatActivity implements CastService
         btnDismissBattery = findViewById(R.id.btnDismissBattery);
         btnAllowBattery = findViewById(R.id.btnAllowBattery);
 
+        cardContinueWatching = findViewById(R.id.cardContinueWatching);
+        llRecentList = findViewById(R.id.llRecentList);
+
         btnPickVideo = findViewById(R.id.btnPickVideo);
+        btnPickFolder = findViewById(R.id.btnPickFolder);
+        progressFolderScan = findViewById(R.id.progressFolderScan);
         tvFileName = findViewById(R.id.tvFileName);
         tvFileSize = findViewById(R.id.tvFileSize);
         chipMime = findViewById(R.id.chipMime);
+        layoutQueueSection = findViewById(R.id.layoutQueueSection);
+        tvQueueHeader = findViewById(R.id.tvQueueHeader);
+        switchAutoNext = findViewById(R.id.switchAutoNext);
+        scrollQueueContainer = findViewById(R.id.scrollQueueContainer);
+        llQueueList = findViewById(R.id.llQueueList);
 
         cardModeDlna = findViewById(R.id.cardModeDlna);
         cardModeWeb = findViewById(R.id.cardModeWeb);
@@ -308,10 +381,12 @@ public final class MainActivity extends AppCompatActivity implements CastService
         seekBarPosition = findViewById(R.id.seekBarPosition);
         tvElapsed = findViewById(R.id.tvElapsed);
         tvDuration = findViewById(R.id.tvDuration);
+        btnPrevTrack = findViewById(R.id.btnPrevTrack);
         btnSeekBack = findViewById(R.id.btnSeekBack);
         btnPlayPause = findViewById(R.id.btnPlayPause);
         btnSeekFwd = findViewById(R.id.btnSeekFwd);
         btnStop = findViewById(R.id.btnStop);
+        btnNextTrack = findViewById(R.id.btnNextTrack);
         seekBarVolume = findViewById(R.id.seekBarVolume);
         tvVolumePercent = findViewById(R.id.tvVolumePercent);
         layoutExtraControls = findViewById(R.id.layoutExtraControls);
@@ -321,6 +396,7 @@ public final class MainActivity extends AppCompatActivity implements CastService
         tvDlnaRemoteHint = findViewById(R.id.tvDlnaRemoteHint);
     }
 
+    @SuppressLint("ClickableViewAccessibility")
     private void wireListeners() {
         chipHotspotIp.setOnClickListener(v -> {
             if (castService != null && (selectedMode == CastMode.DLNA_PUSH || selectedMode == CastMode.WEB_RECEIVER)) {
@@ -336,7 +412,23 @@ public final class MainActivity extends AppCompatActivity implements CastService
 
         btnAllowBattery.setOnClickListener(v -> requestIgnoreBatteryOptimizations());
 
-        btnPickVideo.setOnClickListener(v -> openVideoLauncher.launch(new String[]{"video/*"}));
+        btnPickVideo.setOnClickListener(v -> openVideosLauncher.launch(new String[]{"video/*"}));
+        btnPickFolder.setOnClickListener(v -> openFolderLauncher.launch(null));
+
+        switchAutoNext.setOnCheckedChangeListener((buttonView, isChecked) -> {
+            if (castService != null) {
+                castService.setAutoAdvanceEnabled(isChecked);
+            }
+        });
+
+        scrollQueueContainer.setOnTouchListener((v, event) -> {
+            if (event.getAction() == MotionEvent.ACTION_DOWN || event.getAction() == MotionEvent.ACTION_MOVE) {
+                if (v.canScrollVertically(1) || v.canScrollVertically(-1)) {
+                    v.getParent().requestDisallowInterceptTouchEvent(true);
+                }
+            }
+            return false;
+        });
 
         cardModeDlna.setOnClickListener(v -> selectMode(CastMode.DLNA_PUSH));
         cardModeWeb.setOnClickListener(v -> selectMode(CastMode.WEB_RECEIVER));
@@ -353,6 +445,12 @@ public final class MainActivity extends AppCompatActivity implements CastService
         btnGrantOverlay.setOnClickListener(v -> openOverlayPermissionSettings());
         btnStartMiracast.setOnClickListener(v -> startCasting());
 
+        btnPrevTrack.setOnClickListener(v -> {
+            if (castService != null) {
+                String err = castService.playPrevious();
+                if (err != null) Toast.makeText(this, err, Toast.LENGTH_SHORT).show();
+            }
+        });
         btnSeekBack.setOnClickListener(v -> {
             if (castService != null) castService.seekBy(-SEEK_STEP_MS);
         });
@@ -364,6 +462,12 @@ public final class MainActivity extends AppCompatActivity implements CastService
         });
         btnStop.setOnClickListener(v -> {
             if (castService != null) castService.stopCast();
+        });
+        btnNextTrack.setOnClickListener(v -> {
+            if (castService != null) {
+                String err = castService.playNext(true);
+                if (err != null) Toast.makeText(this, err, Toast.LENGTH_SHORT).show();
+            }
         });
 
         btnSpeed.setOnClickListener(v -> showSpeedDialog());
@@ -463,6 +567,14 @@ public final class MainActivity extends AppCompatActivity implements CastService
             return;
         }
         String action = intent.getAction();
+        if (Intent.ACTION_SEND_MULTIPLE.equals(action)) {
+            ArrayList<Uri> uris = IntentCompat.getParcelableArrayListExtra(
+                    intent, Intent.EXTRA_STREAM, Uri.class);
+            if (uris != null && !uris.isEmpty()) {
+                loadVideoUris(uris);
+            }
+            return;
+        }
         Uri uri = null;
         if (Intent.ACTION_SEND.equals(action)) {
             uri = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri.class);
@@ -470,29 +582,221 @@ public final class MainActivity extends AppCompatActivity implements CastService
             uri = intent.getData();
         }
         if (uri != null) {
-            loadVideoUri(uri);
+            loadVideoUris(Collections.singletonList(uri));
         }
     }
 
-    private void loadVideoUri(Uri uri) {
-        MediaItem item = MediaUriHelper.resolveMediaItem(this, uri);
-        if (item == null) {
-            Toast.makeText(this, "Unable to open selected video", Toast.LENGTH_SHORT).show();
+    private void loadVideoUris(List<Uri> uris) {
+        if (uris == null || uris.isEmpty()) {
             return;
         }
-        pendingMediaItem = item;
-        renderMediaItem(item);
+        ioExecutor.execute(() -> {
+            List<MediaItem> items = MediaUriHelper.resolveMultipleUris(this, uris);
+            runOnUiThread(() -> {
+                if (items.isEmpty()) {
+                    Toast.makeText(this, "Unable to open selected video", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                applyLoadedQueue(items);
+            });
+        });
+    }
+
+    private void scanFolderTree(Uri treeUri) {
+        progressFolderScan.setVisibility(View.VISIBLE);
+        MediaUriHelper.scanVideoFolderAsync(this, treeUri, new MediaUriHelper.FolderScanCallback() {
+            @Override
+            public void onScanComplete(List<MediaItem> items) {
+                progressFolderScan.setVisibility(View.GONE);
+                if (items == null || items.isEmpty()) {
+                    Toast.makeText(MainActivity.this, R.string.no_videos_in_folder, Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                applyLoadedQueue(items);
+            }
+
+            @Override
+            public void onScanError(String message) {
+                progressFolderScan.setVisibility(View.GONE);
+                Toast.makeText(MainActivity.this, message, Toast.LENGTH_SHORT).show();
+            }
+        });
+    }
+
+    private void applyLoadedQueue(List<MediaItem> items) {
+        pendingQueue = new ArrayList<>(items);
+        pendingQueueIndex = 0;
+        pendingMediaItem = items.get(0);
+        renderMediaItem(pendingMediaItem);
+        renderQueueList(pendingQueue, pendingQueueIndex);
         if (castService != null) {
-            castService.setMediaItem(item);
+            castService.setQueue(pendingQueue, 0);
         }
     }
 
     private void renderMediaItem(MediaItem item) {
-        if (item == null) return;
+        if (item == null) {
+            tvFileName.setText(R.string.no_video_selected);
+            tvFileSize.setText(R.string.no_video_hint);
+            chipMime.setVisibility(View.GONE);
+            return;
+        }
         tvFileName.setText(item.getDisplayName());
         tvFileSize.setText(MediaUriHelper.formatFileSize(item.getFileSizeBytes()));
         chipMime.setText(item.getMimeType());
         chipMime.setVisibility(View.VISIBLE);
+    }
+
+    private void renderHistoryList(List<HistoryEntry> recent) {
+        if (cardContinueWatching == null || llRecentList == null) {
+            return;
+        }
+        llRecentList.removeAllViews();
+        if (recent == null || recent.isEmpty()) {
+            cardContinueWatching.setVisibility(View.GONE);
+            return;
+        }
+        cardContinueWatching.setVisibility(View.VISIBLE);
+        LayoutInflater inflater = LayoutInflater.from(this);
+        for (HistoryEntry entry : recent) {
+            View row = inflater.inflate(R.layout.item_history_entry, llRecentList, false);
+            MaterialCardView card = row.findViewById(R.id.cardHistoryEntry);
+            TextView tvTitle = row.findViewById(R.id.tvHistoryTitle);
+            TextView tvProgress = row.findViewById(R.id.tvHistoryProgress);
+            LinearProgressIndicator progressBar = row.findViewById(R.id.progressHistory);
+            MaterialButton btnStartOver = row.findViewById(R.id.btnHistoryStartOver);
+
+            tvTitle.setText(entry.getDisplayName());
+            if (entry.hasResumePosition()) {
+                String posStr = MediaUriHelper.formatCompactDuration(entry.getPositionMs());
+                if (entry.getDurationMs() > 0L) {
+                    String durStr = MediaUriHelper.formatCompactDuration(entry.getDurationMs());
+                    tvProgress.setText(getString(R.string.resume_progress_fmt, posStr, durStr));
+                } else {
+                    tvProgress.setText(getString(R.string.resume_short_fmt, posStr));
+                }
+                progressBar.setProgress(entry.getProgressPercent());
+                btnStartOver.setVisibility(View.VISIBLE);
+            } else if (entry.isWatched()) {
+                tvProgress.setText(R.string.watched_label);
+                progressBar.setProgress(100);
+                btnStartOver.setVisibility(View.GONE);
+            } else {
+                tvProgress.setText(R.string.recently_played_label);
+                progressBar.setProgress(0);
+                btnStartOver.setVisibility(View.GONE);
+            }
+
+            card.setOnClickListener(v -> triggerHistoryCast(entry, true));
+            btnStartOver.setOnClickListener(v -> triggerHistoryCast(entry, false));
+            llRecentList.addView(row);
+        }
+    }
+
+    private void triggerHistoryCast(HistoryEntry entry, boolean resumeFromSaved) {
+        if (entry == null || entry.getUriString().isEmpty()) {
+            Toast.makeText(this, R.string.recent_file_unavailable, Toast.LENGTH_SHORT).show();
+            return;
+        }
+        ioExecutor.execute(() -> {
+            Uri uri = Uri.parse(entry.getUriString());
+            boolean readable = MediaUriHelper.canReadUri(this, uri);
+            runOnUiThread(() -> {
+                if (!readable) {
+                    Toast.makeText(MainActivity.this, R.string.recent_file_unavailable, Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                if (castService != null) {
+                    castService.setSelectedMode(selectedMode);
+                    if (selectedMode == CastMode.DLNA_PUSH && selectedDevice != null) {
+                        castService.setSelectedDlnaDevice(selectedDevice);
+                    }
+                    castService.playHistoryEntry(entry, resumeFromSaved);
+                }
+            });
+        });
+    }
+
+    private void renderQueueList(List<MediaItem> queue, int currentIndex) {
+        if (layoutQueueSection == null || llQueueList == null) {
+            return;
+        }
+        llQueueList.removeAllViews();
+        if (queue == null || queue.isEmpty()) {
+            layoutQueueSection.setVisibility(View.GONE);
+            updateQueueTransportButtons(0, -1);
+            return;
+        }
+        layoutQueueSection.setVisibility(View.VISIBLE);
+        tvQueueHeader.setText(queue.size() == 1
+                ? getString(R.string.queue_single_fmt)
+                : getString(R.string.queue_count_fmt, queue.size()));
+
+        ViewGroup.LayoutParams lp = scrollQueueContainer.getLayoutParams();
+        if (lp != null) {
+            lp.height = queue.size() > 4 ? dpToPx(240) : ViewGroup.LayoutParams.WRAP_CONTENT;
+            scrollQueueContainer.setLayoutParams(lp);
+        }
+
+        PlaybackHistoryStore store = getActiveHistoryStore();
+        LayoutInflater inflater = LayoutInflater.from(this);
+        for (int i = 0; i < queue.size(); i++) {
+            final int idx = i;
+            MediaItem item = queue.get(i);
+            View row = inflater.inflate(R.layout.item_queue_entry, llQueueList, false);
+            MaterialCardView card = row.findViewById(R.id.cardQueueEntry);
+            TextView tvIndex = row.findViewById(R.id.tvQueueIndex);
+            TextView tvTitle = row.findViewById(R.id.tvQueueTitle);
+            View layoutBadges = row.findViewById(R.id.layoutQueueBadges);
+            TextView tvPlayingBadge = row.findViewById(R.id.tvQueuePlayingBadge);
+            TextView tvResumeBadge = row.findViewById(R.id.tvQueueResumeBadge);
+            MaterialButton btnStartOver = row.findViewById(R.id.btnQueueStartOver);
+
+            tvIndex.setText((i + 1) + ".");
+            tvTitle.setText(item.getDisplayName());
+
+            boolean isCurrent = (i == currentIndex);
+            styleModeCard(card, isCurrent);
+
+            HistoryEntry hist = store.findEntry(item);
+            boolean hasResume = hist != null && hist.hasResumePosition();
+
+            tvPlayingBadge.setVisibility(isCurrent ? View.VISIBLE : View.GONE);
+            if (hasResume) {
+                tvResumeBadge.setText(getString(
+                        R.string.resume_short_fmt,
+                        MediaUriHelper.formatCompactDuration(hist.getPositionMs())));
+                tvResumeBadge.setVisibility(View.VISIBLE);
+                btnStartOver.setVisibility(View.VISIBLE);
+            } else {
+                tvResumeBadge.setVisibility(View.GONE);
+                btnStartOver.setVisibility(View.GONE);
+            }
+            layoutBadges.setVisibility((isCurrent || hasResume) ? View.VISIBLE : View.GONE);
+
+            card.setOnClickListener(v -> playQueueIndexWithAutoTarget(idx, true));
+            btnStartOver.setOnClickListener(v -> playQueueIndexWithAutoTarget(idx, false));
+            llQueueList.addView(row);
+        }
+
+        updateQueueTransportButtons(queue.size(), currentIndex);
+    }
+
+    private void updateQueueTransportButtons(int queueSize, int currentIndex) {
+        if (btnPrevTrack == null || btnNextTrack == null) {
+            return;
+        }
+        boolean showQueueBtns = queueSize > 1;
+        btnPrevTrack.setVisibility(showQueueBtns ? View.VISIBLE : View.GONE);
+        btnNextTrack.setVisibility(showQueueBtns ? View.VISIBLE : View.GONE);
+        if (showQueueBtns) {
+            btnPrevTrack.setEnabled(currentIndex >= 0);
+            btnNextTrack.setEnabled(currentIndex >= 0 && currentIndex + 1 < queueSize);
+        }
+    }
+
+    private int dpToPx(int dp) {
+        return Math.round(dp * getResources().getDisplayMetrics().density);
     }
 
     private void selectMode(CastMode mode) {
@@ -513,6 +817,9 @@ public final class MainActivity extends AppCompatActivity implements CastService
         updateExtraControls(latestPlaybackState);
         refreshNetworkAndServerStatus();
         refreshMiracastUi();
+        if (mode == CastMode.DLNA_PUSH) {
+            maybeAutoDetectDlnaTv();
+        }
     }
 
     private void styleModeCard(MaterialCardView card, boolean selected) {
@@ -528,6 +835,20 @@ public final class MainActivity extends AppCompatActivity implements CastService
         card.setStrokeWidth(Math.round((selected ? 2f : 1f) * density));
         card.setStrokeColor(selected ? primary : outline);
         card.setCardBackgroundColor(selected ? primaryContainer : surface);
+    }
+
+    private void maybeAutoDetectDlnaTv() {
+        if (castService == null || selectedMode != CastMode.DLNA_PUSH) {
+            return;
+        }
+        if (selectedDevice != null || castService.getSelectedDlnaDevice() != null) {
+            return;
+        }
+        if (autoScanTriggered || castService.getDlnaDiscovery().isScanning()) {
+            return;
+        }
+        autoScanTriggered = true;
+        startDlnaScan();
     }
 
     private void startDlnaScan() {
@@ -610,7 +931,8 @@ public final class MainActivity extends AppCompatActivity implements CastService
             }
         }
         discoveredDevices.add(device);
-        if (selectedDevice == null) {
+        String savedIp = prefs.getLastTvIp();
+        if (selectedDevice == null || (!savedIp.isEmpty() && savedIp.equals(device.getIp()))) {
             selectDlnaDevice(device);
         } else {
             renderDeviceList();
@@ -661,12 +983,21 @@ public final class MainActivity extends AppCompatActivity implements CastService
 
     private void startCasting() {
         if (castService == null) return;
-        if (pendingMediaItem == null) {
+        if (pendingMediaItem == null && pendingQueue.isEmpty()) {
             Toast.makeText(this, R.string.pick_video_first, Toast.LENGTH_SHORT).show();
             return;
         }
+        int idx = pendingQueueIndex >= 0 ? pendingQueueIndex : 0;
+        playQueueIndexWithAutoTarget(idx, true);
+    }
+
+    private void playQueueIndexWithAutoTarget(int index, boolean resumeFromSaved) {
+        if (castService == null) return;
         if (selectedMode == CastMode.DLNA_PUSH && selectedDevice == null) {
             String manualIp = etManualIp.getText() != null ? etManualIp.getText().toString().trim() : "";
+            if (manualIp.isEmpty()) {
+                manualIp = prefs.getLastTvIp();
+            }
             if (!manualIp.isEmpty()) {
                 prefs.setLastTvIp(manualIp);
                 progressScan.setVisibility(View.VISIBLE);
@@ -676,7 +1007,7 @@ public final class MainActivity extends AppCompatActivity implements CastService
                         runOnUiThread(() -> {
                             addOrUpdateDevice(device);
                             selectDlnaDevice(device);
-                            startCasting();
+                            playQueueIndexWithAutoTarget(index, resumeFromSaved);
                         });
                     }
 
@@ -697,21 +1028,20 @@ public final class MainActivity extends AppCompatActivity implements CastService
             }
         }
 
-        castService.setMediaItem(pendingMediaItem);
+        if (castService.getQueue().isEmpty() && !pendingQueue.isEmpty()) {
+            castService.setQueue(pendingQueue, index);
+        } else if (castService.getQueue().isEmpty() && pendingMediaItem != null) {
+            castService.setMediaItem(pendingMediaItem);
+        }
         castService.setSelectedMode(selectedMode);
         if (selectedMode == CastMode.DLNA_PUSH) {
             castService.setSelectedDlnaDevice(selectedDevice);
         }
 
-        String err = castService.startCast();
+        String err = castService.playQueueIndex(index, resumeFromSaved);
         if (err != null) {
             Toast.makeText(this, err, Toast.LENGTH_SHORT).show();
-            return;
         }
-
-        Intent fgIntent = new Intent(this, CastService.class);
-        fgIntent.setAction(CastService.ACTION_START_CAST);
-        ContextCompat.startForegroundService(this, fgIntent);
     }
 
     private void copyWebUrl() {
@@ -955,5 +1285,37 @@ public final class MainActivity extends AppCompatActivity implements CastService
     @Override
     public void onSecondaryDisplaysUpdated(List<Display> displays) {
         renderMiracastDisplays(displays);
+    }
+
+    @Override
+    public void onQueueUpdated(List<MediaItem> queue, int currentIndex) {
+        pendingQueue = queue != null ? new ArrayList<>(queue) : new ArrayList<>();
+        pendingQueueIndex = currentIndex;
+        if (!pendingQueue.isEmpty() && currentIndex >= 0 && currentIndex < pendingQueue.size()) {
+            pendingMediaItem = pendingQueue.get(currentIndex);
+            renderMediaItem(pendingMediaItem);
+        }
+        renderQueueList(pendingQueue, pendingQueueIndex);
+    }
+
+    @Override
+    public void onHistoryUpdated(List<HistoryEntry> recent) {
+        renderHistoryList(recent);
+        if (!pendingQueue.isEmpty()) {
+            renderQueueList(pendingQueue, pendingQueueIndex);
+        }
+    }
+
+    @Override
+    public void onDlnaDeviceAutoSelected(DlnaDevice device) {
+        addOrUpdateDevice(device);
+        selectDlnaDevice(device);
+    }
+
+    @Override
+    public void onServiceToast(String message) {
+        if (message != null && !message.isEmpty()) {
+            Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
+        }
     }
 }

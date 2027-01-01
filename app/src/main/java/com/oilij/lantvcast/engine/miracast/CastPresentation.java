@@ -105,9 +105,19 @@ public final class CastPresentation extends Presentation implements SurfaceHolde
             Display display,
             Uri videoUri,
             PresentationCallback callback) {
+        this(displayContext, display, videoUri, 0L, callback);
+    }
+
+    public CastPresentation(
+            Context displayContext,
+            Display display,
+            Uri videoUri,
+            long startPositionMs,
+            PresentationCallback callback) {
         super(displayContext, display);
         this.videoUri = videoUri;
         this.callback = callback;
+        this.pendingSeekMs = startPositionMs >= 5_000L ? startPositionMs : -1L;
         configureOverlayWindow();
     }
 

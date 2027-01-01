@@ -18,6 +18,7 @@ public final class PlaybackState {
     private final int selectedAudioTrackIndex;
     private final float playbackSpeed;
     private final boolean fillScreen;
+    private final boolean pendingResume;
 
     public PlaybackState(
             boolean active,
@@ -29,7 +30,7 @@ public final class PlaybackState {
             String targetName,
             CastMode mode) {
         this(active, playing, positionMs, durationMs, volumePercent, statusText, targetName, mode,
-                Collections.emptyList(), -1, 1.0f, false);
+                Collections.emptyList(), -1, 1.0f, false, false);
     }
 
     public PlaybackState(
@@ -45,6 +46,24 @@ public final class PlaybackState {
             int selectedAudioTrackIndex,
             float playbackSpeed,
             boolean fillScreen) {
+        this(active, playing, positionMs, durationMs, volumePercent, statusText, targetName, mode,
+                audioTracks, selectedAudioTrackIndex, playbackSpeed, fillScreen, false);
+    }
+
+    public PlaybackState(
+            boolean active,
+            boolean playing,
+            long positionMs,
+            long durationMs,
+            int volumePercent,
+            String statusText,
+            String targetName,
+            CastMode mode,
+            List<AudioTrackOption> audioTracks,
+            int selectedAudioTrackIndex,
+            float playbackSpeed,
+            boolean fillScreen,
+            boolean pendingResume) {
         this.active = active;
         this.playing = playing;
         this.positionMs = Math.max(0L, positionMs);
@@ -61,12 +80,18 @@ public final class PlaybackState {
         this.selectedAudioTrackIndex = selectedAudioTrackIndex;
         this.playbackSpeed = (Float.isNaN(playbackSpeed) || playbackSpeed <= 0f) ? 1.0f : playbackSpeed;
         this.fillScreen = fillScreen;
+        this.pendingResume = pendingResume;
     }
 
     public static PlaybackState idle(CastMode mode) {
+        return idle(mode, "Idle");
+    }
+
+    public static PlaybackState idle(CastMode mode, String statusText) {
         return new PlaybackState(
-                false, false, 0L, 0L, 50, "Idle", "", mode,
-                Collections.emptyList(), -1, 1.0f, false);
+                false, false, 0L, 0L, 50,
+                statusText != null ? statusText : "Idle",
+                "", mode, Collections.emptyList(), -1, 1.0f, false, false);
     }
 
     public boolean isActive() {
@@ -115,5 +140,9 @@ public final class PlaybackState {
 
     public boolean isFillScreen() {
         return fillScreen;
+    }
+
+    public boolean isPendingResume() {
+        return pendingResume;
     }
 }

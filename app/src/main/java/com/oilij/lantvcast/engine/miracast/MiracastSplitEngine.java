@@ -109,14 +109,14 @@ public final class MiracastSplitEngine implements CastEngine {
     }
 
     @Override
-    public void start(MediaItem item, String streamUrl) {
+    public void start(MediaItem item, String streamUrl, long startPositionMs) {
         if (item == null || item.getVideoUri() == null) {
             return;
         }
-        mainHandler.post(() -> startOnMainThread(item));
+        mainHandler.post(() -> startOnMainThread(item, startPositionMs));
     }
 
-    private void startOnMainThread(MediaItem item) {
+    private void startOnMainThread(MediaItem item, long startPositionMs) {
         dismissPresentationOnMainThread();
 
         if (!canDrawOverlays(appContext)) {
@@ -142,6 +142,7 @@ public final class MiracastSplitEngine implements CastEngine {
                     displayContext,
                     targetDisplay,
                     item.getVideoUri(),
+                    startPositionMs,
                     new CastPresentation.PresentationCallback() {
                         @Override
                         public void onPrepared() {
@@ -158,7 +159,13 @@ public final class MiracastSplitEngine implements CastEngine {
 
                         @Override
                         public void onPlaybackCompleted() {
-                            mainHandler.post(() -> publishState());
+                            mainHandler.post(() -> {
+                                publishState();
+                                PlaybackStateListener l = listener;
+                                if (l != null) {
+                                    l.onPlaybackCompleted(CastMode.MIRACAST_SPLIT);
+                                }
+                            });
                         }
                     });
             presentation.show();

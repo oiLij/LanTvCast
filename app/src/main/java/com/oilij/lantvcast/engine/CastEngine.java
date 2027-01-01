@@ -6,7 +6,11 @@ import com.oilij.lantvcast.model.MediaItem;
 public interface CastEngine {
     CastMode getMode();
 
-    void start(MediaItem item, String streamUrl);
+    void start(MediaItem item, String streamUrl, long startPositionMs);
+
+    default void start(MediaItem item, String streamUrl) {
+        start(item, streamUrl, 0L);
+    }
 
     void play();
 

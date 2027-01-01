@@ -1,19 +1,41 @@
 package com.oilij.lantvcast.server;
 
+import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.util.ArrayList;
+import java.util.List;
+
 public final class WebReceiverState {
+
+    public interface QueueSelectListener {
+        void onQueueSelectRequested(int index, boolean resume);
+    }
+
+    public static final class QueueItemView {
+        public final int index;
+        public final String title;
+        public final String resumeLabel;
+
+        public QueueItemView(int index, String title, String resumeLabel) {
+            this.index = index;
+            this.title = title != null ? title : "";
+            this.resumeLabel = resumeLabel != null ? resumeLabel : "";
+        }
+    }
 
     private String streamUrl = "";
     private String title = "";
     private String token = "";
+    private long startSec = 0L;
 
     private long commandSeq = 0L;
     private String commandAction = "";
     private double commandValue = 0.0;
 
     private boolean playing = false;
+    private boolean ended = false;
     private long positionMs = 0L;
     private long durationMs = 0L;
     private int volumePercent = 100;
@@ -21,11 +43,25 @@ public final class WebReceiverState {
     private long lastHeartbeatMs = 0L;
     private String lastError = "";
 
+    private int currentQueueIndex = -1;
+    private final List<QueueItemView> queueItems = new ArrayList<>();
+    private volatile QueueSelectListener queueSelectListener;
+
+    public void setQueueSelectListener(QueueSelectListener listener) {
+        this.queueSelectListener = listener;
+    }
+
     public synchronized void setMedia(String streamUrl, String title, String token) {
+        setMedia(streamUrl, title, token, 0L);
+    }
+
+    public synchronized void setMedia(String streamUrl, String title, String token, long startPositionMs) {
         this.streamUrl = streamUrl != null ? streamUrl : "";
         this.title = title != null ? title : "";
         this.token = token != null ? token : "";
+        this.startSec = startPositionMs >= 5_000L ? (startPositionMs / 1000L) : 0L;
         this.playing = false;
+        this.ended = false;
         this.positionMs = 0L;
         this.durationMs = 0L;
         this.playbackSpeed = 1.0f;
@@ -37,14 +73,27 @@ public final class WebReceiverState {
         this.streamUrl = "";
         this.title = "";
         this.token = "";
+        this.startSec = 0L;
         this.playing = false;
+        this.ended = false;
         this.positionMs = 0L;
         this.durationMs = 0L;
         this.playbackSpeed = 1.0f;
         enqueueCommandLocked("stop", 0.0);
     }
 
+    public synchronized void setQueueSnapshot(int currentIndex, List<QueueItemView> items) {
+        this.currentQueueIndex = currentIndex;
+        this.queueItems.clear();
+        if (items != null) {
+            this.queueItems.addAll(items);
+        }
+    }
+
     public synchronized void enqueueCommand(String action, double value) {
+        if ("seek".equals(action) || "play".equals(action) || "reload".equals(action)) {
+            this.ended = false;
+        }
         enqueueCommandLocked(action, value);
     }
 
@@ -60,6 +109,7 @@ public final class WebReceiverState {
             root.put("streamUrl", streamUrl);
             root.put("title", title);
             root.put("token", token);
+            root.put("startSec", startSec);
             if (commandSeq > lastSeq && !commandAction.isEmpty()) {
                 JSONObject cmd = new JSONObject();
                 cmd.put("seq", commandSeq);
@@ -74,6 +124,49 @@ public final class WebReceiverState {
         return root.toString();
     }
 
+    public synchronized String buildQueueJson() {
+        JSONObject root = new JSONObject();
+        try {
+            root.put("currentIndex", currentQueueIndex);
+            JSONArray arr = new JSONArray();
+            for (QueueItemView item : queueItems) {
+                JSONObject obj = new JSONObject();
+                obj.put("index", item.index);
+                obj.put("title", item.title);
+                obj.put("resumeLabel", item.resumeLabel);
+                arr.put(obj);
+            }
+            root.put("items", arr);
+        } catch (JSONException ignored) {
+        }
+        return root.toString();
+    }
+
+    public boolean handleSelectJson(String jsonBody) {
+        if (jsonBody == null || jsonBody.trim().isEmpty()) {
+            return false;
+        }
+        try {
+            JSONObject obj = new JSONObject(jsonBody);
+            int index = obj.optInt("index", -1);
+            boolean resume = obj.optBoolean("resume", true);
+            int queueSize;
+            synchronized (this) {
+                queueSize = queueItems.size();
+            }
+            if (index < 0 || index >= queueSize) {
+                return false;
+            }
+            QueueSelectListener listener = this.queueSelectListener;
+            if (listener != null) {
+                listener.onQueueSelectRequested(index, resume);
+            }
+            return true;
+        } catch (JSONException ex) {
+            return false;
+        }
+    }
+
     public synchronized void updateTelemetryFromJson(String jsonBody) {
         if (jsonBody == null || jsonBody.trim().isEmpty()) {
             return;
@@ -83,6 +176,10 @@ public final class WebReceiverState {
             this.lastHeartbeatMs = System.currentTimeMillis();
             if (obj.has("playing")) {
                 this.playing = obj.optBoolean("playing", this.playing);
+            }
+            if (obj.has("ended")) {
+                boolean reportedEnded = obj.optBoolean("ended", false);
+                this.ended = !this.playing && reportedEnded;
             }
             if (obj.has("currentTimeSec") && !obj.isNull("currentTimeSec")) {
                 double sec = obj.optDouble("currentTimeSec", 0.0);
@@ -127,19 +224,22 @@ public final class WebReceiverState {
         return new Snapshot(
                 connected,
                 playing,
+                ended,
                 positionMs,
                 durationMs,
                 volumePercent,
                 playbackSpeed,
                 lastError,
                 title,
-                streamUrl
+                streamUrl,
+                token
         );
     }
 
     public static final class Snapshot {
         public final boolean clientConnected;
         public final boolean playing;
+        public final boolean ended;
         public final long positionMs;
         public final long durationMs;
         public final int volumePercent;
@@ -147,19 +247,23 @@ public final class WebReceiverState {
         public final String lastError;
         public final String title;
         public final String streamUrl;
+        public final String token;
 
         public Snapshot(
                 boolean clientConnected,
                 boolean playing,
+                boolean ended,
                 long positionMs,
                 long durationMs,
                 int volumePercent,
                 float playbackSpeed,
                 String lastError,
                 String title,
-                String streamUrl) {
+                String streamUrl,
+                String token) {
             this.clientConnected = clientConnected;
             this.playing = playing;
+            this.ended = ended;
             this.positionMs = positionMs;
             this.durationMs = durationMs;
             this.volumePercent = volumePercent;
@@ -167,6 +271,7 @@ public final class WebReceiverState {
             this.lastError = lastError;
             this.title = title;
             this.streamUrl = streamUrl;
+            this.token = token;
         }
     }
 }
