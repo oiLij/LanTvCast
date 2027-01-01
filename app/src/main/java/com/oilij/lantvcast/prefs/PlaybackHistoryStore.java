@@ -7,6 +7,7 @@ import android.os.SystemClock;
 
 import com.oilij.lantvcast.model.HistoryEntry;
 import com.oilij.lantvcast.model.MediaItem;
+import com.oilij.lantvcast.model.MediaType;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -49,7 +50,7 @@ public final class PlaybackHistoryStore {
     }
 
     public synchronized HistoryEntry findEntry(MediaItem item) {
-        if (item == null) {
+        if (item == null || item.getMediaType() == MediaType.IMAGE) {
             return null;
         }
         String uriStr = item.getVideoUri() != null ? item.getVideoUri().toString() : "";
@@ -63,12 +64,15 @@ public final class PlaybackHistoryStore {
     }
 
     public synchronized long getSavedPositionMs(MediaItem item) {
+        if (item == null || item.getMediaType() == MediaType.IMAGE) {
+            return 0L;
+        }
         HistoryEntry entry = findEntry(item);
         return (entry != null && entry.hasResumePosition()) ? entry.getPositionMs() : 0L;
     }
 
     public synchronized void recordStarted(MediaItem item) {
-        if (item == null) {
+        if (item == null || item.getMediaType() == MediaType.IMAGE) {
             return;
         }
         String uriStr = item.getVideoUri() != null ? item.getVideoUri().toString() : "";
@@ -85,6 +89,7 @@ public final class PlaybackHistoryStore {
                     item.getDisplayName(),
                     item.getFileSizeBytes() > 0L ? item.getFileSizeBytes() : existing.getFileSizeBytes(),
                     item.getMimeType(),
+                    item.getMediaType(),
                     existing.getPositionMs(),
                     existing.getDurationMs(),
                     now
@@ -96,6 +101,7 @@ public final class PlaybackHistoryStore {
                     item.getDisplayName(),
                     item.getFileSizeBytes(),
                     item.getMimeType(),
+                    item.getMediaType(),
                     0L,
                     0L,
                     now
@@ -107,7 +113,7 @@ public final class PlaybackHistoryStore {
     }
 
     public synchronized void recordProgressPeriodic(MediaItem item, long positionMs, long durationMs) {
-        if (item == null || positionMs < MIN_PROGRESS_MS) {
+        if (item == null || item.getMediaType() == MediaType.IMAGE || positionMs < MIN_PROGRESS_MS) {
             return;
         }
         boolean completed = isCompletedPosition(positionMs, durationMs);
@@ -126,8 +132,8 @@ public final class PlaybackHistoryStore {
     }
 
     public synchronized void recordProgress(MediaItem item, long positionMs, long durationMs) {
-        if (item == null || positionMs < MIN_PROGRESS_MS) {
-            // STRICT GUARD: Never overwrite valid resume positions with <10s startup/disconnect polls.
+        if (item == null || item.getMediaType() == MediaType.IMAGE || positionMs < MIN_PROGRESS_MS) {
+            // STRICT GUARD: Skip photos and never overwrite valid resume positions with <10s polls.
             return;
         }
         String uriStr = item.getVideoUri() != null ? item.getVideoUri().toString() : "";
@@ -155,6 +161,7 @@ public final class PlaybackHistoryStore {
                         ? item.getFileSizeBytes()
                         : (existing != null ? existing.getFileSizeBytes() : 0L),
                 item.getMimeType(),
+                item.getMediaType(),
                 savedPos,
                 effectiveDuration,
                 System.currentTimeMillis()
@@ -172,7 +179,7 @@ public final class PlaybackHistoryStore {
     }
 
     public synchronized void markCompleted(MediaItem item, long durationMs) {
-        if (item == null) {
+        if (item == null || item.getMediaType() == MediaType.IMAGE) {
             return;
         }
         String uriStr = item.getVideoUri() != null ? item.getVideoUri().toString() : "";
@@ -189,6 +196,7 @@ public final class PlaybackHistoryStore {
                         ? item.getFileSizeBytes()
                         : (existing != null ? existing.getFileSizeBytes() : 0L),
                 item.getMimeType(),
+                item.getMediaType(),
                 0L,
                 effectiveDuration,
                 System.currentTimeMillis()
@@ -217,6 +225,7 @@ public final class PlaybackHistoryStore {
                 existing.getDisplayName(),
                 existing.getFileSizeBytes(),
                 existing.getMimeType(),
+                existing.getMediaType(),
                 0L,
                 existing.getDurationMs(),
                 existing.getLastPlayedEpochMs()
@@ -304,7 +313,7 @@ public final class PlaybackHistoryStore {
             for (int i = 0; i < arr.length(); i++) {
                 JSONObject obj = arr.optJSONObject(i);
                 HistoryEntry entry = HistoryEntry.fromJson(obj);
-                if (entry != null) {
+                if (entry != null && entry.getMediaType() != MediaType.IMAGE) {
                     entries.add(entry);
                 }
             }

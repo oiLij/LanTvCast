@@ -24,6 +24,7 @@ import android.view.LayoutInflater;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
@@ -54,6 +55,7 @@ import com.oilij.lantvcast.model.CastMode;
 import com.oilij.lantvcast.model.DlnaDevice;
 import com.oilij.lantvcast.model.HistoryEntry;
 import com.oilij.lantvcast.model.MediaItem;
+import com.oilij.lantvcast.model.MediaType;
 import com.oilij.lantvcast.model.PlaybackState;
 import com.oilij.lantvcast.net.NetworkUtils;
 import com.oilij.lantvcast.prefs.CastPrefs;
@@ -61,11 +63,14 @@ import com.oilij.lantvcast.prefs.PlaybackHistoryStore;
 import com.oilij.lantvcast.server.WebReceiverState;
 import com.oilij.lantvcast.service.CastService;
 import com.oilij.lantvcast.util.MediaUriHelper;
+import com.oilij.lantvcast.util.StoragePermissionHelper;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -81,6 +86,7 @@ public final class MainActivity extends AppCompatActivity implements CastService
     private boolean serviceBound = false;
     private boolean batteryBannerDismissed = false;
     private boolean autoScanTriggered = false;
+    private boolean pendingOpenBrowserAfterGrant = false;
 
     private CastMode selectedMode = CastMode.DLNA_PUSH;
     private MediaItem pendingMediaItem;
@@ -119,8 +125,8 @@ public final class MainActivity extends AppCompatActivity implements CastService
     private LinearLayout llRecentList;
 
     // Media & Queue card
-    private MaterialButton btnPickVideo;
-    private MaterialButton btnPickFolder;
+    private MaterialButton btnBrowseStorage;
+    private MaterialButton btnAddFilesSaf;
     private LinearProgressIndicator progressFolderScan;
     private TextView tvFileName;
     private TextView tvFileSize;
@@ -128,6 +134,7 @@ public final class MainActivity extends AppCompatActivity implements CastService
     private View layoutQueueSection;
     private TextView tvQueueHeader;
     private MaterialSwitch switchAutoNext;
+    private MaterialButton btnClearQueue;
     private ScrollView scrollQueueContainer;
     private LinearLayout llQueueList;
 
@@ -167,6 +174,7 @@ public final class MainActivity extends AppCompatActivity implements CastService
     private TextView tvNowPlayingTitle;
     private TextView tvServerStats;
     private SeekBar seekBarPosition;
+    private View layoutTimestamps;
     private TextView tvElapsed;
     private TextView tvDuration;
     private MaterialButton btnPrevTrack;
@@ -175,6 +183,7 @@ public final class MainActivity extends AppCompatActivity implements CastService
     private MaterialButton btnSeekFwd;
     private MaterialButton btnStop;
     private MaterialButton btnNextTrack;
+    private View layoutVolumeRow;
     private SeekBar seekBarVolume;
     private TextView tvVolumePercent;
     private View layoutExtraControls;
@@ -183,17 +192,30 @@ public final class MainActivity extends AppCompatActivity implements CastService
     private MaterialButton btnAspectRatio;
     private TextView tvDlnaRemoteHint;
 
-    private final ActivityResultLauncher<String[]> openVideosLauncher =
+    private final ActivityResultLauncher<String[]> openFilesSafLauncher =
             registerForActivityResult(new ActivityResultContracts.OpenMultipleDocuments(), uris -> {
                 if (uris != null && !uris.isEmpty()) {
-                    loadVideoUris(uris);
+                    loadAndAppendMediaUris(uris);
                 }
             });
 
-    private final ActivityResultLauncher<Uri> openFolderLauncher =
-            registerForActivityResult(new ActivityResultContracts.OpenDocumentTree(), treeUri -> {
-                if (treeUri != null) {
-                    scanFolderTree(treeUri);
+    private final ActivityResultLauncher<Intent> localBrowserLauncher =
+            registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> {
+                if (result.getResultCode() == RESULT_OK && result.getData() != null) {
+                    ArrayList<String> paths = result.getData().getStringArrayListExtra(
+                            LocalMediaBrowserActivity.EXTRA_SELECTED_PATHS);
+                    if (paths != null && !paths.isEmpty()) {
+                        loadAndAppendFilePaths(paths);
+                    }
+                }
+            });
+
+    private final ActivityResultLauncher<String> readStoragePermissionLauncher =
+            registerForActivityResult(new ActivityResultContracts.RequestPermission(), granted -> {
+                if (granted) {
+                    openLocalBrowser();
+                } else {
+                    showAllFilesPermissionDialog();
                 }
             });
 
@@ -211,7 +233,7 @@ public final class MainActivity extends AppCompatActivity implements CastService
             castService.addObserver(MainActivity.this);
 
             if (!pendingQueue.isEmpty()) {
-                castService.setQueue(pendingQueue, Math.max(0, pendingQueueIndex));
+                castService.appendToQueue(pendingQueue);
             } else if (!castService.getQueue().isEmpty()) {
                 pendingQueue = castService.getQueue();
                 pendingQueueIndex = castService.getCurrentQueueIndex();
@@ -219,7 +241,7 @@ public final class MainActivity extends AppCompatActivity implements CastService
                 renderMediaItem(pendingMediaItem);
                 renderQueueList(pendingQueue, pendingQueueIndex);
             } else if (pendingMediaItem != null) {
-                castService.setMediaItem(pendingMediaItem);
+                castService.appendToQueue(Collections.singletonList(pendingMediaItem));
             } else if (castService.getCurrentMediaItem() != null) {
                 pendingMediaItem = castService.getCurrentMediaItem();
                 renderMediaItem(pendingMediaItem);
@@ -239,6 +261,7 @@ public final class MainActivity extends AppCompatActivity implements CastService
             renderHistoryList(getActiveHistoryStore().getRecent(5));
             refreshNetworkAndServerStatus();
             refreshMiracastUi();
+            updateExtraControls(latestPlaybackState);
             maybeAutoDetectDlnaTv();
         }
 
@@ -295,6 +318,10 @@ public final class MainActivity extends AppCompatActivity implements CastService
     @Override
     protected void onResume() {
         super.onResume();
+        if (pendingOpenBrowserAfterGrant && StoragePermissionHelper.hasAllFilesAccess(this)) {
+            pendingOpenBrowserAfterGrant = false;
+            openLocalBrowser();
+        }
         updateBatteryBannerVisibility();
         refreshNetworkAndServerStatus();
         refreshMiracastUi();
@@ -337,8 +364,8 @@ public final class MainActivity extends AppCompatActivity implements CastService
         cardContinueWatching = findViewById(R.id.cardContinueWatching);
         llRecentList = findViewById(R.id.llRecentList);
 
-        btnPickVideo = findViewById(R.id.btnPickVideo);
-        btnPickFolder = findViewById(R.id.btnPickFolder);
+        btnBrowseStorage = findViewById(R.id.btnBrowseStorage);
+        btnAddFilesSaf = findViewById(R.id.btnAddFilesSaf);
         progressFolderScan = findViewById(R.id.progressFolderScan);
         tvFileName = findViewById(R.id.tvFileName);
         tvFileSize = findViewById(R.id.tvFileSize);
@@ -346,6 +373,7 @@ public final class MainActivity extends AppCompatActivity implements CastService
         layoutQueueSection = findViewById(R.id.layoutQueueSection);
         tvQueueHeader = findViewById(R.id.tvQueueHeader);
         switchAutoNext = findViewById(R.id.switchAutoNext);
+        btnClearQueue = findViewById(R.id.btnClearQueue);
         scrollQueueContainer = findViewById(R.id.scrollQueueContainer);
         llQueueList = findViewById(R.id.llQueueList);
 
@@ -379,6 +407,7 @@ public final class MainActivity extends AppCompatActivity implements CastService
         tvNowPlayingTitle = findViewById(R.id.tvNowPlayingTitle);
         tvServerStats = findViewById(R.id.tvServerStats);
         seekBarPosition = findViewById(R.id.seekBarPosition);
+        layoutTimestamps = findViewById(R.id.layoutTimestamps);
         tvElapsed = findViewById(R.id.tvElapsed);
         tvDuration = findViewById(R.id.tvDuration);
         btnPrevTrack = findViewById(R.id.btnPrevTrack);
@@ -387,6 +416,7 @@ public final class MainActivity extends AppCompatActivity implements CastService
         btnSeekFwd = findViewById(R.id.btnSeekFwd);
         btnStop = findViewById(R.id.btnStop);
         btnNextTrack = findViewById(R.id.btnNextTrack);
+        layoutVolumeRow = findViewById(R.id.layoutVolumeRow);
         seekBarVolume = findViewById(R.id.seekBarVolume);
         tvVolumePercent = findViewById(R.id.tvVolumePercent);
         layoutExtraControls = findViewById(R.id.layoutExtraControls);
@@ -412,14 +442,15 @@ public final class MainActivity extends AppCompatActivity implements CastService
 
         btnAllowBattery.setOnClickListener(v -> requestIgnoreBatteryOptimizations());
 
-        btnPickVideo.setOnClickListener(v -> openVideosLauncher.launch(new String[]{"video/*"}));
-        btnPickFolder.setOnClickListener(v -> openFolderLauncher.launch(null));
+        btnBrowseStorage.setOnClickListener(v -> onBrowseStorageClicked());
+        btnAddFilesSaf.setOnClickListener(v -> openSafFilePicker());
 
         switchAutoNext.setOnCheckedChangeListener((buttonView, isChecked) -> {
             if (castService != null) {
                 castService.setAutoAdvanceEnabled(isChecked);
             }
         });
+        btnClearQueue.setOnClickListener(v -> clearQueueFromUi());
 
         scrollQueueContainer.setOnTouchListener((v, event) -> {
             if (event.getAction() == MotionEvent.ACTION_DOWN || event.getAction() == MotionEvent.ACTION_MOVE) {
@@ -525,6 +556,38 @@ public final class MainActivity extends AppCompatActivity implements CastService
         });
     }
 
+    private void onBrowseStorageClicked() {
+        if (StoragePermissionHelper.hasAllFilesAccess(this)) {
+            openLocalBrowser();
+        } else {
+            showAllFilesPermissionDialog();
+        }
+    }
+
+    private void openLocalBrowser() {
+        localBrowserLauncher.launch(new Intent(this, LocalMediaBrowserActivity.class));
+    }
+
+    private void openSafFilePicker() {
+        openFilesSafLauncher.launch(new String[]{"video/*", "audio/*", "image/*"});
+    }
+
+    private void showAllFilesPermissionDialog() {
+        new MaterialAlertDialogBuilder(this)
+                .setTitle(R.string.storage_permission_title)
+                .setMessage(R.string.storage_permission_body)
+                .setPositiveButton(R.string.battery_allow, (dialog, which) -> {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        pendingOpenBrowserAfterGrant = true;
+                        startActivity(StoragePermissionHelper.createAllFilesAccessIntent(this));
+                    } else {
+                        readStoragePermissionLauncher.launch(Manifest.permission.READ_EXTERNAL_STORAGE);
+                    }
+                })
+                .setNegativeButton(R.string.use_system_picker, (dialog, which) -> openSafFilePicker())
+                .show();
+    }
+
     private void bindCastService() {
         Intent serviceIntent = new Intent(this, CastService.class);
         bindService(serviceIntent, serviceConnection, Context.BIND_AUTO_CREATE);
@@ -571,7 +634,7 @@ public final class MainActivity extends AppCompatActivity implements CastService
             ArrayList<Uri> uris = IntentCompat.getParcelableArrayListExtra(
                     intent, Intent.EXTRA_STREAM, Uri.class);
             if (uris != null && !uris.isEmpty()) {
-                loadVideoUris(uris);
+                loadAndAppendMediaUris(uris);
             }
             return;
         }
@@ -582,56 +645,126 @@ public final class MainActivity extends AppCompatActivity implements CastService
             uri = intent.getData();
         }
         if (uri != null) {
-            loadVideoUris(Collections.singletonList(uri));
+            loadAndAppendMediaUris(Collections.singletonList(uri));
         }
     }
 
-    private void loadVideoUris(List<Uri> uris) {
+    private void loadAndAppendMediaUris(List<Uri> uris) {
         if (uris == null || uris.isEmpty()) {
             return;
         }
+        progressFolderScan.setVisibility(View.VISIBLE);
         ioExecutor.execute(() -> {
             List<MediaItem> items = MediaUriHelper.resolveMultipleUris(this, uris);
             runOnUiThread(() -> {
+                progressFolderScan.setVisibility(View.GONE);
                 if (items.isEmpty()) {
-                    Toast.makeText(this, "Unable to open selected video", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(this, "Unable to open selected media", Toast.LENGTH_SHORT).show();
                     return;
                 }
-                applyLoadedQueue(items);
+                appendLoadedItems(items);
             });
         });
     }
 
-    private void scanFolderTree(Uri treeUri) {
+    private void loadAndAppendFilePaths(List<String> paths) {
+        if (paths == null || paths.isEmpty()) {
+            return;
+        }
         progressFolderScan.setVisibility(View.VISIBLE);
-        MediaUriHelper.scanVideoFolderAsync(this, treeUri, new MediaUriHelper.FolderScanCallback() {
-            @Override
-            public void onScanComplete(List<MediaItem> items) {
+        ioExecutor.execute(() -> {
+            List<MediaItem> items = MediaUriHelper.resolveFilePaths(paths);
+            runOnUiThread(() -> {
                 progressFolderScan.setVisibility(View.GONE);
-                if (items == null || items.isEmpty()) {
-                    Toast.makeText(MainActivity.this, R.string.no_videos_in_folder, Toast.LENGTH_SHORT).show();
+                if (items.isEmpty()) {
+                    Toast.makeText(this, "Unable to open selected files", Toast.LENGTH_SHORT).show();
                     return;
                 }
-                applyLoadedQueue(items);
-            }
-
-            @Override
-            public void onScanError(String message) {
-                progressFolderScan.setVisibility(View.GONE);
-                Toast.makeText(MainActivity.this, message, Toast.LENGTH_SHORT).show();
-            }
+                appendLoadedItems(items);
+            });
         });
     }
 
-    private void applyLoadedQueue(List<MediaItem> items) {
-        pendingQueue = new ArrayList<>(items);
-        pendingQueueIndex = 0;
-        pendingMediaItem = items.get(0);
+    private void appendLoadedItems(List<MediaItem> items) {
+        if (items == null || items.isEmpty()) {
+            return;
+        }
+        if (castService != null) {
+            int added = castService.appendToQueue(items);
+            Toast.makeText(
+                    this,
+                    added > 0
+                            ? getString(R.string.added_to_queue_fmt, added)
+                            : getString(R.string.already_in_queue),
+                    Toast.LENGTH_SHORT).show();
+        } else {
+            Set<String> existing = new HashSet<>(pendingQueue.size());
+            for (MediaItem q : pendingQueue) {
+                if (q != null && q.getVideoUri() != null) {
+                    existing.add(q.getVideoUri().toString());
+                }
+            }
+            boolean wasEmpty = pendingQueue.isEmpty();
+            int added = 0;
+            for (MediaItem item : items) {
+                if (item != null && item.getVideoUri() != null
+                        && existing.add(item.getVideoUri().toString())) {
+                    pendingQueue.add(item);
+                    added++;
+                }
+            }
+            if (wasEmpty && !pendingQueue.isEmpty()) {
+                pendingQueueIndex = 0;
+                pendingMediaItem = pendingQueue.get(0);
+            }
+            renderMediaItem(pendingMediaItem);
+            renderQueueList(pendingQueue, pendingQueueIndex);
+            updateExtraControls(latestPlaybackState);
+            Toast.makeText(
+                    this,
+                    added > 0
+                            ? getString(R.string.added_to_queue_fmt, added)
+                            : getString(R.string.already_in_queue),
+                    Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void removeQueueItemAt(int index) {
+        if (castService != null) {
+            castService.removeQueueItem(index);
+            return;
+        }
+        if (index < 0 || index >= pendingQueue.size()) {
+            return;
+        }
+        pendingQueue.remove(index);
+        if (pendingQueue.isEmpty()) {
+            pendingQueueIndex = -1;
+            pendingMediaItem = null;
+        } else if (index < pendingQueueIndex) {
+            pendingQueueIndex--;
+        } else if (index == pendingQueueIndex) {
+            if (pendingQueueIndex >= pendingQueue.size()) {
+                pendingQueueIndex = pendingQueue.size() - 1;
+            }
+            pendingMediaItem = pendingQueue.get(pendingQueueIndex);
+        }
         renderMediaItem(pendingMediaItem);
         renderQueueList(pendingQueue, pendingQueueIndex);
+        updateExtraControls(latestPlaybackState);
+    }
+
+    private void clearQueueFromUi() {
         if (castService != null) {
-            castService.setQueue(pendingQueue, 0);
+            castService.clearQueue();
+            return;
         }
+        pendingQueue.clear();
+        pendingQueueIndex = -1;
+        pendingMediaItem = null;
+        renderMediaItem(null);
+        renderQueueList(pendingQueue, pendingQueueIndex);
+        updateExtraControls(latestPlaybackState);
     }
 
     private void renderMediaItem(MediaItem item) {
@@ -745,12 +878,22 @@ public final class MainActivity extends AppCompatActivity implements CastService
             MediaItem item = queue.get(i);
             View row = inflater.inflate(R.layout.item_queue_entry, llQueueList, false);
             MaterialCardView card = row.findViewById(R.id.cardQueueEntry);
+            ImageView ivTypeIcon = row.findViewById(R.id.ivQueueTypeIcon);
             TextView tvIndex = row.findViewById(R.id.tvQueueIndex);
             TextView tvTitle = row.findViewById(R.id.tvQueueTitle);
             View layoutBadges = row.findViewById(R.id.layoutQueueBadges);
             TextView tvPlayingBadge = row.findViewById(R.id.tvQueuePlayingBadge);
             TextView tvResumeBadge = row.findViewById(R.id.tvQueueResumeBadge);
             MaterialButton btnStartOver = row.findViewById(R.id.btnQueueStartOver);
+            MaterialButton btnRemove = row.findViewById(R.id.btnQueueRemove);
+
+            if (item.getMediaType() == MediaType.AUDIO) {
+                ivTypeIcon.setImageResource(R.drawable.ic_music);
+            } else if (item.getMediaType() == MediaType.IMAGE) {
+                ivTypeIcon.setImageResource(R.drawable.ic_photo);
+            } else {
+                ivTypeIcon.setImageResource(R.drawable.ic_movie);
+            }
 
             tvIndex.setText((i + 1) + ".");
             tvTitle.setText(item.getDisplayName());
@@ -758,8 +901,8 @@ public final class MainActivity extends AppCompatActivity implements CastService
             boolean isCurrent = (i == currentIndex);
             styleModeCard(card, isCurrent);
 
-            HistoryEntry hist = store.findEntry(item);
-            boolean hasResume = hist != null && hist.hasResumePosition();
+            HistoryEntry hist = item.isSeekable() ? store.findEntry(item) : null;
+            boolean hasResume = item.isSeekable() && hist != null && hist.hasResumePosition();
 
             tvPlayingBadge.setVisibility(isCurrent ? View.VISIBLE : View.GONE);
             if (hasResume) {
@@ -776,6 +919,7 @@ public final class MainActivity extends AppCompatActivity implements CastService
 
             card.setOnClickListener(v -> playQueueIndexWithAutoTarget(idx, true));
             btnStartOver.setOnClickListener(v -> playQueueIndexWithAutoTarget(idx, false));
+            btnRemove.setOnClickListener(v -> removeQueueItemAt(idx));
             llQueueList.addView(row);
         }
 
@@ -1182,15 +1326,47 @@ public final class MainActivity extends AppCompatActivity implements CastService
         updateExtraControls(latestPlaybackState);
     }
 
+    private MediaType getActiveMediaType() {
+        MediaItem activeItem = castService != null && castService.getCurrentMediaItem() != null
+                ? castService.getCurrentMediaItem()
+                : pendingMediaItem;
+        return activeItem != null ? activeItem.getMediaType() : MediaType.VIDEO;
+    }
+
     private void updateExtraControls(PlaybackState state) {
         if (layoutExtraControls == null) {
             return;
         }
+        MediaType mediaType = getActiveMediaType();
+        boolean isImage = (mediaType == MediaType.IMAGE);
+        boolean isAudio = (mediaType == MediaType.AUDIO);
+
+        if (seekBarPosition != null) {
+            seekBarPosition.setVisibility(isImage ? View.GONE : View.VISIBLE);
+        }
+        if (layoutTimestamps != null) {
+            layoutTimestamps.setVisibility(isImage ? View.GONE : View.VISIBLE);
+        }
+        if (btnSeekBack != null) {
+            btnSeekBack.setVisibility(isImage ? View.GONE : View.VISIBLE);
+        }
+        if (btnPlayPause != null) {
+            btnPlayPause.setVisibility(isImage ? View.GONE : View.VISIBLE);
+        }
+        if (btnSeekFwd != null) {
+            btnSeekFwd.setVisibility(isImage ? View.GONE : View.VISIBLE);
+        }
+        if (layoutVolumeRow != null) {
+            layoutVolumeRow.setVisibility(isImage ? View.GONE : View.VISIBLE);
+        }
+
         CastMode effectiveMode = state.isActive() ? state.getMode() : selectedMode;
-        boolean showSpeed = (effectiveMode == CastMode.WEB_RECEIVER || effectiveMode == CastMode.MIRACAST_SPLIT);
+        boolean showSpeed = !isImage
+                && (effectiveMode == CastMode.WEB_RECEIVER || effectiveMode == CastMode.MIRACAST_SPLIT);
         List<AudioTrackOption> tracks = state.getAudioTracks();
-        boolean showAudio = (effectiveMode == CastMode.MIRACAST_SPLIT && tracks != null && !tracks.isEmpty());
-        boolean showAspect = (effectiveMode == CastMode.MIRACAST_SPLIT);
+        boolean showAudio = !isImage && !isAudio
+                && (effectiveMode == CastMode.MIRACAST_SPLIT && tracks != null && !tracks.isEmpty());
+        boolean showAspect = !isAudio && (effectiveMode == CastMode.MIRACAST_SPLIT);
 
         btnSpeed.setVisibility(showSpeed ? View.VISIBLE : View.GONE);
         btnSpeed.setEnabled(state.isActive());
@@ -1216,7 +1392,8 @@ public final class MainActivity extends AppCompatActivity implements CastService
 
         layoutExtraControls.setVisibility((showSpeed || showAudio || showAspect) ? View.VISIBLE : View.GONE);
 
-        boolean showDlnaHint = state.isActive() && state.getMode() == CastMode.DLNA_PUSH;
+        boolean showDlnaHint = !isImage && !isAudio
+                && state.isActive() && state.getMode() == CastMode.DLNA_PUSH;
         tvDlnaRemoteHint.setVisibility(showDlnaHint ? View.VISIBLE : View.GONE);
     }
 
@@ -1291,11 +1468,15 @@ public final class MainActivity extends AppCompatActivity implements CastService
     public void onQueueUpdated(List<MediaItem> queue, int currentIndex) {
         pendingQueue = queue != null ? new ArrayList<>(queue) : new ArrayList<>();
         pendingQueueIndex = currentIndex;
-        if (!pendingQueue.isEmpty() && currentIndex >= 0 && currentIndex < pendingQueue.size()) {
+        if (pendingQueue.isEmpty()) {
+            pendingMediaItem = null;
+            renderMediaItem(null);
+        } else if (currentIndex >= 0 && currentIndex < pendingQueue.size()) {
             pendingMediaItem = pendingQueue.get(currentIndex);
             renderMediaItem(pendingMediaItem);
         }
         renderQueueList(pendingQueue, pendingQueueIndex);
+        updateExtraControls(latestPlaybackState);
     }
 
     @Override

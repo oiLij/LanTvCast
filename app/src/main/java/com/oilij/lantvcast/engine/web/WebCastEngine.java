@@ -4,6 +4,7 @@ import com.oilij.lantvcast.engine.CastEngine;
 import com.oilij.lantvcast.engine.PlaybackStateListener;
 import com.oilij.lantvcast.model.CastMode;
 import com.oilij.lantvcast.model.MediaItem;
+import com.oilij.lantvcast.model.MediaType;
 import com.oilij.lantvcast.model.PlaybackState;
 import com.oilij.lantvcast.server.WebReceiverState;
 
@@ -26,6 +27,7 @@ public final class WebCastEngine implements CastEngine {
     private volatile boolean active = false;
     private volatile String receiverUrl = "";
     private volatile String activeToken = "";
+    private volatile MediaType currentMediaType = MediaType.VIDEO;
     private volatile long expectedStartMs = 0L;
     private volatile long startedAtWallMs = 0L;
     private volatile boolean completedNotifiedForToken = false;
@@ -52,11 +54,19 @@ public final class WebCastEngine implements CastEngine {
         stopTicker();
         active = true;
         activeToken = item.getStreamToken();
-        expectedStartMs = startPositionMs >= 5_000L ? startPositionMs : 0L;
+        currentMediaType = item.getMediaType();
+        expectedStartMs = (currentMediaType != MediaType.IMAGE && startPositionMs >= 5_000L)
+                ? startPositionMs
+                : 0L;
         startedAtWallMs = System.currentTimeMillis();
         completedNotifiedForToken = false;
 
-        receiverState.setMedia(streamUrl, item.getDisplayName(), item.getStreamToken(), expectedStartMs);
+        receiverState.setMedia(
+                streamUrl,
+                item.getDisplayName(),
+                item.getStreamToken(),
+                currentMediaType,
+                expectedStartMs);
         publishSnapshot();
         tickFuture = ticker.scheduleWithFixedDelay(
                 this::publishSnapshot, 1000L, 1000L, TimeUnit.MILLISECONDS);
@@ -76,7 +86,7 @@ public final class WebCastEngine implements CastEngine {
 
     @Override
     public void seekTo(long positionMs) {
-        if (!active) return;
+        if (!active || currentMediaType == MediaType.IMAGE) return;
         expectedStartMs = 0L;
         completedNotifiedForToken = false;
         double targetSec = Math.max(0L, positionMs) / 1000.0;
@@ -92,7 +102,7 @@ public final class WebCastEngine implements CastEngine {
 
     @Override
     public void setPlaybackSpeed(float speed) {
-        if (!active) return;
+        if (!active || currentMediaType == MediaType.IMAGE) return;
         float clamped = Math.max(0.5f, Math.min(2.0f, speed));
         receiverState.enqueueCommand("speed", clamped);
         publishSnapshot();
@@ -103,6 +113,7 @@ public final class WebCastEngine implements CastEngine {
         stopTicker();
         active = false;
         activeToken = "";
+        currentMediaType = MediaType.VIDEO;
         expectedStartMs = 0L;
         completedNotifiedForToken = false;
         receiverState.clearMedia();
@@ -134,13 +145,13 @@ public final class WebCastEngine implements CastEngine {
         if (!active) return;
         WebReceiverState.Snapshot snap = receiverState.snapshot();
 
-        if (expectedStartMs >= 5_000L) {
+        if (currentMediaType != MediaType.IMAGE && expectedStartMs >= 5_000L) {
             if (snap.positionMs >= Math.max(5_000L, expectedStartMs - 5_000L)
                     || (System.currentTimeMillis() - startedAtWallMs) > 12_000L) {
                 expectedStartMs = 0L;
             }
         }
-        boolean pendingResume = expectedStartMs >= 5_000L;
+        boolean pendingResume = currentMediaType != MediaType.IMAGE && expectedStartMs >= 5_000L;
 
         String status;
         if (snap.lastError != null && !snap.lastError.isEmpty()) {
@@ -149,6 +160,8 @@ public final class WebCastEngine implements CastEngine {
             status = receiverUrl.isEmpty()
                     ? "Open /tv in Samsung Internet"
                     : "Open " + receiverUrl + " in Samsung Internet";
+        } else if (currentMediaType == MediaType.IMAGE) {
+            status = "Showing photo in TV Browser";
         } else if (snap.playing) {
             status = "Playing in TV Browser";
         } else {
@@ -160,9 +173,9 @@ public final class WebCastEngine implements CastEngine {
         if (l != null) {
             l.onPlaybackStateChanged(new PlaybackState(
                     true,
-                    snap.playing,
-                    snap.positionMs,
-                    snap.durationMs,
+                    currentMediaType != MediaType.IMAGE && snap.playing,
+                    currentMediaType == MediaType.IMAGE ? 0L : snap.positionMs,
+                    currentMediaType == MediaType.IMAGE ? 0L : snap.durationMs,
                     snap.volumePercent,
                     status,
                     target,
@@ -173,7 +186,8 @@ public final class WebCastEngine implements CastEngine {
                     false,
                     pendingResume));
 
-            if (snap.ended && snap.clientConnected && !activeToken.isEmpty()
+            if (currentMediaType != MediaType.IMAGE
+                    && snap.ended && snap.clientConnected && !activeToken.isEmpty()
                     && activeToken.equals(snap.token) && !completedNotifiedForToken) {
                 completedNotifiedForToken = true;
                 l.onPlaybackCompleted(CastMode.WEB_RECEIVER);

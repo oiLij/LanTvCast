@@ -16,21 +16,50 @@
     <string name="watched_label">Watched</string>
     <string name="recently_played_label">Recently played</string>
     <string name="start_over">Start Over</string>
-    <string name="recent_file_unavailable">Video file not found or permission expired</string>
+    <string name="recent_file_unavailable">Media file not found or permission expired</string>
 
     <!-- Media card & Queue -->
-    <string name="media_section_title">Movie Source</string>
+    <string name="media_section_title">Media Source</string>
+    <string name="browse_storage">Browse Storage</string>
+    <string name="add_files_saf">Add Files (SAF)</string>
     <string name="pick_video">Pick Video</string>
     <string name="pick_files">Pick Files</string>
     <string name="pick_folder">Pick Folder</string>
-    <string name="scanning_folder">Scanning folder for videos…</string>
-    <string name="no_videos_in_folder">No video files found in selected folder</string>
-    <string name="queue_count_fmt">Queue (%1$d files)</string>
-    <string name="queue_single_fmt">Queue (1 file)</string>
+    <string name="scanning_folder">Scanning folder for media…</string>
+    <string name="no_videos_in_folder">No supported media files found in selected folder</string>
+    <string name="queue_count_fmt">Queue (%1$d)</string>
+    <string name="queue_single_fmt">Queue (1)</string>
+    <string name="clear_queue">Clear</string>
+    <string name="remove_from_queue">Remove from queue</string>
     <string name="auto_next">Auto-Next</string>
     <string name="playing_badge">Playing</string>
-    <string name="no_video_selected">No video selected</string>
-    <string name="no_video_hint">Pick files, choose a folder, or share a movie to LanTvCast</string>
+    <string name="no_video_selected">No media selected</string>
+    <string name="no_video_hint">Browse storage, add files, or share videos, audio, or photos</string>
+    <string name="added_to_queue_fmt">Added %1$d item(s) to queue</string>
+    <string name="already_in_queue">Selected item(s) already in queue</string>
+
+    <!-- Storage browser & permission -->
+    <string name="storage_permission_title">Allow All Files Access</string>
+    <string name="storage_permission_body">Grant All Files Access to browse /storage/emulated/0, Download/, Movies, Music, and DCIM across folders — or use the system picker instead.</string>
+    <string name="use_system_picker">Use System Picker</string>
+    <string name="storage_access_needed_toast">All Files Access is required to browse local folders</string>
+    <string name="browser_close">Close browser</string>
+    <string name="browser_up">Up</string>
+    <string name="filter_all">All</string>
+    <string name="filter_video">Video</string>
+    <string name="filter_audio">Audio</string>
+    <string name="filter_photos">Photos</string>
+    <string name="folder_label">Folder</string>
+    <string name="quick_add_folder">+ Add</string>
+    <string name="add_this_folder">Add This Folder</string>
+    <string name="select_all_in_folder">Select All in Folder</string>
+    <string name="clear_selection">Clear Selection</string>
+    <string name="add_selected_zero">Add Selected (0)</string>
+    <string name="add_selected_fmt">Add Selected (%1$d)</string>
+    <string name="browser_empty_dir">No subfolders or matching media files here</string>
+    <string name="no_media_in_folder_fmt">No matching media in %1$s</string>
+    <string name="no_media_in_current_folder">No matching media files in this folder</string>
+    <string name="quick_added_folder_fmt">Added %1$d from %2$s (%3$d selected)</string>
 
     <!-- Mode selector -->
     <string name="mode_section_title">Cast Mode</string>
@@ -67,7 +96,7 @@
 
     <!-- Remote control card -->
     <string name="remote_section_title">Live Remote Control</string>
-    <string name="idle_status">Idle — pick a movie and start casting</string>
+    <string name="idle_status">Idle — pick media and start casting</string>
     <string name="zero_time">00:00:00</string>
     <string name="prev_track">Previous</string>
     <string name="next_track">Next</string>
@@ -86,8 +115,8 @@
 
     <!-- Notifications & status -->
     <string name="notif_channel_name">Cast Playback</string>
-    <string name="notif_channel_desc">Background movie casting controls</string>
-    <string name="pick_video_first">Please pick a video first</string>
+    <string name="notif_channel_desc">Background media casting controls</string>
+    <string name="pick_video_first">Please pick media first</string>
     <string name="select_tv_first">Please scan or enter a TV IP first</string>
     <string name="need_overlay_first">Overlay permission is required for background Miracast playback</string>
     <string name="need_display_first">Connect a wireless display first in Settings</string>

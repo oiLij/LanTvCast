@@ -12,6 +12,7 @@ import com.oilij.lantvcast.engine.CastEngine;
 import com.oilij.lantvcast.engine.PlaybackStateListener;
 import com.oilij.lantvcast.model.CastMode;
 import com.oilij.lantvcast.model.MediaItem;
+import com.oilij.lantvcast.model.MediaType;
 import com.oilij.lantvcast.model.PlaybackState;
 
 import java.util.ArrayList;
@@ -34,6 +35,7 @@ public final class MiracastSplitEngine implements CastEngine {
     private volatile boolean active = false;
     private volatile int activeDisplayId = Display.INVALID_DISPLAY;
     private volatile String activeDisplayName = "";
+    private volatile MediaItem currentItem;
     private CastPresentation presentation;
 
     private final DisplayManager.DisplayListener sysDisplayListener =
@@ -136,12 +138,13 @@ public final class MiracastSplitEngine implements CastEngine {
         activeDisplayName = targetDisplay.getName() != null
                 ? targetDisplay.getName()
                 : "Wireless Display";
+        currentItem = item;
 
         try {
             presentation = new CastPresentation(
                     displayContext,
                     targetDisplay,
-                    item.getVideoUri(),
+                    item,
                     startPositionMs,
                     new CastPresentation.PresentationCallback() {
                         @Override
@@ -159,6 +162,9 @@ public final class MiracastSplitEngine implements CastEngine {
 
                         @Override
                         public void onPlaybackCompleted() {
+                            if (item.getMediaType() == MediaType.IMAGE) {
+                                return;
+                            }
                             mainHandler.post(() -> {
                                 publishState();
                                 PlaybackStateListener l = listener;
@@ -175,6 +181,7 @@ public final class MiracastSplitEngine implements CastEngine {
         } catch (Exception ex) {
             dismissPresentationOnMainThread();
             active = false;
+            currentItem = null;
             emitError(ex.getMessage() != null ? ex.getMessage() : "Unable to start presentation");
         }
     }
@@ -257,6 +264,7 @@ public final class MiracastSplitEngine implements CastEngine {
         mainHandler.post(() -> {
             active = false;
             activeDisplayId = Display.INVALID_DISPLAY;
+            currentItem = null;
             mainHandler.removeCallbacks(tickRunnable);
             dismissPresentationOnMainThread();
             PlaybackStateListener l = this.listener;
@@ -281,7 +289,7 @@ public final class MiracastSplitEngine implements CastEngine {
         this.presentation = null;
         if (p != null) {
             try {
-                p.releaseMediaPlayer();
+                p.releaseResources();
             } catch (Exception ignored) {
             }
             try {
@@ -304,11 +312,15 @@ public final class MiracastSplitEngine implements CastEngine {
         if (!active || presentation == null) {
             return;
         }
-        boolean playing = presentation.isMediaPlaying();
-        long pos = presentation.getMediaPositionMs();
-        long dur = presentation.getMediaDurationMs();
+        MediaItem item = this.currentItem;
+        boolean isImage = item != null && item.getMediaType() == MediaType.IMAGE;
+        boolean playing = !isImage && presentation.isMediaPlaying();
+        long pos = isImage ? 0L : presentation.getMediaPositionMs();
+        long dur = isImage ? 0L : presentation.getMediaDurationMs();
         int volPct = getStreamMusicVolumePercent();
-        String status = (playing ? "Playing on " : "Paused on ") + activeDisplayName;
+        String status = isImage
+                ? "Showing photo on " + activeDisplayName
+                : (playing ? "Playing on " : "Paused on ") + activeDisplayName;
         PlaybackStateListener l = this.listener;
         if (l != null) {
             l.onPlaybackStateChanged(new PlaybackState(

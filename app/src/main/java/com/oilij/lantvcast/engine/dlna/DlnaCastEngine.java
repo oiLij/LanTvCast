@@ -5,6 +5,7 @@ import com.oilij.lantvcast.engine.PlaybackStateListener;
 import com.oilij.lantvcast.model.CastMode;
 import com.oilij.lantvcast.model.DlnaDevice;
 import com.oilij.lantvcast.model.MediaItem;
+import com.oilij.lantvcast.model.MediaType;
 import com.oilij.lantvcast.model.PlaybackState;
 
 import java.util.Collections;
@@ -39,6 +40,7 @@ public final class DlnaCastEngine implements CastEngine {
     private volatile PlaybackStateListener listener;
     private volatile boolean active = false;
     private volatile boolean playing = false;
+    private volatile MediaType currentMediaType = MediaType.VIDEO;
     private volatile long positionMs = 0L;
     private volatile long durationMs = 0L;
     private volatile int volumePercent = 50;
@@ -75,12 +77,15 @@ public final class DlnaCastEngine implements CastEngine {
         }
 
         final long gen = sessionCounter.incrementAndGet();
+        final MediaType mediaType = item.getMediaType();
+        final boolean isImage = (mediaType == MediaType.IMAGE);
         stopPolling();
         active = true;
         playing = false;
+        currentMediaType = mediaType;
         positionMs = 0L;
         durationMs = 0L;
-        pendingResumeMs = startPositionMs >= MIN_PENDING_RESUME_MS ? startPositionMs : 0L;
+        pendingResumeMs = (!isImage && startPositionMs >= MIN_PENDING_RESUME_MS) ? startPositionMs : 0L;
         resumeAttempts = 0;
         lastResumeAttemptWallMs = 0L;
         sawPlaying = false;
@@ -121,11 +126,23 @@ public final class DlnaCastEngine implements CastEngine {
                     return;
                 }
 
-                SoapClient.play(avUrl);
-                playing = true;
-                emitState(true, true, positionMs, durationMs, volumePercent,
-                        "Casting to " + device.getFriendlyName(),
-                        device.getFriendlyName(), pendingResumeMs >= MIN_PENDING_RESUME_MS);
+                if (isImage) {
+                    try {
+                        SoapClient.play(avUrl);
+                    } catch (Exception ignored) {
+                        // Samsung TVs often display the photo on SetAVTransportURI and return 500 on Play.
+                    }
+                    playing = false;
+                    emitState(true, false, 0L, 0L, volumePercent,
+                            "Showing photo on TV",
+                            device.getFriendlyName(), false);
+                } else {
+                    SoapClient.play(avUrl);
+                    playing = true;
+                    emitState(true, true, positionMs, durationMs, volumePercent,
+                            "Casting to " + device.getFriendlyName(),
+                            device.getFriendlyName(), pendingResumeMs >= MIN_PENDING_RESUME_MS);
+                }
                 startPolling(gen);
             } catch (Exception ex) {
                 if (sessionCounter.get() != gen) {
@@ -274,6 +291,17 @@ public final class DlnaCastEngine implements CastEngine {
         }
         String avUrl = device.getAvTransportControlUrl();
         try {
+            if (currentMediaType == MediaType.IMAGE) {
+                SoapClient.getTransportInfo(avUrl);
+                if (sessionCounter.get() != gen || !active) {
+                    return;
+                }
+                consecutivePollFailures = 0;
+                emitState(active, false, 0L, 0L, volumePercent,
+                        "Showing photo on TV", device.getFriendlyName(), false);
+                return;
+            }
+
             SoapClient.PositionInfo pos = SoapClient.getPositionInfo(avUrl);
             if (sessionCounter.get() != gen || !active) {
                 return;

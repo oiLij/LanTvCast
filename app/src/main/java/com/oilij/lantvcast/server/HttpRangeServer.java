@@ -6,6 +6,7 @@ import android.net.Uri;
 import android.os.ParcelFileDescriptor;
 
 import com.oilij.lantvcast.model.MediaItem;
+import com.oilij.lantvcast.model.MediaType;
 
 import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
@@ -14,6 +15,7 @@ import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.RandomAccessFile;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
@@ -31,8 +33,10 @@ public final class HttpRangeServer {
 
     private static final int BUFFER_SIZE = 65536;
     private static final int MAX_POST_BODY_BYTES = 16384;
-    private static final String DLNA_CONTENT_FEATURES =
+    private static final String DLNA_STREAMING_FEATURES =
             "DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000";
+    private static final String DLNA_INTERACTIVE_FEATURES =
+            "DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=00D00000000000000000000000000000";
 
     private final Context appContext;
     private final WebReceiverState webReceiverState;
@@ -249,9 +253,73 @@ public final class HttpRangeServer {
         }
 
         Uri uri = item.getVideoUri();
-        long totalLength = item.getFileSizeBytes();
+        if ("file".equalsIgnoreCase(uri.getScheme()) && uri.getPath() != null) {
+            serveLocalFile(method, item, new File(uri.getPath()), headers, out);
+        } else {
+            serveContentUri(method, item, uri, headers, out);
+        }
+    }
 
-        try (ParcelFileDescriptor pfd = openReadOnlyPfd(uri)) {
+    private void serveLocalFile(
+            String method,
+            MediaItem item,
+            File file,
+            Map<String, String> headers,
+            OutputStream out) throws IOException {
+        if (!file.exists() || !file.isFile() || !file.canRead()) {
+            writeSimpleResponse(out, 404, "Not Found", "text/plain", "Unable to open media");
+            return;
+        }
+        try (RandomAccessFile raf = new RandomAccessFile(file, "r")) {
+            long totalLength = item.getFileSizeBytes() > 0L ? item.getFileSizeBytes() : raf.length();
+            if (totalLength <= 0L) {
+                totalLength = raf.length();
+            }
+            if (totalLength <= 0L) {
+                writeSimpleResponse(out, 500, "Internal Server Error", "text/plain", "Unknown file size");
+                return;
+            }
+
+            long[] range = resolveRequestedRange(headers, totalLength, out);
+            if (range == null) {
+                return;
+            }
+            long start = range[0];
+            long end = range[1];
+            boolean isPartial = range[2] == 1L;
+            long contentLength = (end - start) + 1L;
+
+            writeStreamHeaders(out, item, isPartial, start, end, totalLength, contentLength);
+            if ("HEAD".equals(method)) {
+                return;
+            }
+
+            raf.seek(start);
+            byte[] buffer = new byte[BUFFER_SIZE];
+            long remaining = contentLength;
+            while (remaining > 0L && running && !Thread.currentThread().isInterrupted()) {
+                int toRead = (int) Math.min(buffer.length, remaining);
+                int read = raf.read(buffer, 0, toRead);
+                if (read == -1) {
+                    break;
+                }
+                out.write(buffer, 0, read);
+                remaining -= read;
+                bytesServed.addAndGet(read);
+            }
+            out.flush();
+        }
+    }
+
+    private void serveContentUri(
+            String method,
+            MediaItem item,
+            Uri uri,
+            Map<String, String> headers,
+            OutputStream out) throws IOException {
+        long totalLength = item.getFileSizeBytes();
+        ContentResolver resolver = appContext.getContentResolver();
+        try (ParcelFileDescriptor pfd = resolver.openFileDescriptor(uri, "r")) {
             if (pfd == null) {
                 writeSimpleResponse(out, 404, "Not Found", "text/plain", "Unable to open media");
                 return;
@@ -262,48 +330,21 @@ public final class HttpRangeServer {
                     totalLength = statSize;
                 }
             }
-
             if (totalLength <= 0L) {
                 writeSimpleResponse(out, 500, "Internal Server Error", "text/plain", "Unknown file size");
                 return;
             }
 
-            String rangeHeader = headers.get("range");
-            long start = 0L;
-            long end = totalLength - 1L;
-            boolean isPartial = false;
-
-            if (rangeHeader != null && !rangeHeader.isEmpty()) {
-                long[] parsed = parseByteRange(rangeHeader, totalLength);
-                if (parsed == null) {
-                    writeRangeNotSatisfiable(out, totalLength);
-                    return;
-                }
-                start = parsed[0];
-                end = parsed[1];
-                isPartial = true;
+            long[] range = resolveRequestedRange(headers, totalLength, out);
+            if (range == null) {
+                return;
             }
-
+            long start = range[0];
+            long end = range[1];
+            boolean isPartial = range[2] == 1L;
             long contentLength = (end - start) + 1L;
-            StringBuilder hdr = new StringBuilder();
-            if (isPartial) {
-                hdr.append("HTTP/1.1 206 Partial Content\r\n");
-                hdr.append("Content-Range: bytes ").append(start).append("-").append(end)
-                        .append("/").append(totalLength).append("\r\n");
-            } else {
-                hdr.append("HTTP/1.1 200 OK\r\n");
-            }
-            hdr.append("Accept-Ranges: bytes\r\n");
-            hdr.append("Content-Type: ").append(item.getMimeType()).append("\r\n");
-            hdr.append("Content-Length: ").append(contentLength).append("\r\n");
-            hdr.append("transferMode.dlna.org: Streaming\r\n");
-            hdr.append("contentFeatures.dlna.org: ").append(DLNA_CONTENT_FEATURES).append("\r\n");
-            hdr.append("Access-Control-Allow-Origin: *\r\n");
-            hdr.append("Connection: close\r\n\r\n");
 
-            out.write(hdr.toString().getBytes(StandardCharsets.US_ASCII));
-            out.flush();
-
+            writeStreamHeaders(out, item, isPartial, start, end, totalLength, contentLength);
             if ("HEAD".equals(method)) {
                 return;
             }
@@ -327,16 +368,58 @@ public final class HttpRangeServer {
         }
     }
 
-    private ParcelFileDescriptor openReadOnlyPfd(Uri uri) throws IOException {
-        if ("file".equalsIgnoreCase(uri.getScheme()) && uri.getPath() != null) {
-            File file = new File(uri.getPath());
-            if (!file.exists()) {
+    private static long[] resolveRequestedRange(
+            Map<String, String> headers,
+            long totalLength,
+            OutputStream out) throws IOException {
+        String rangeHeader = headers.get("range");
+        long start = 0L;
+        long end = totalLength - 1L;
+        boolean isPartial = false;
+
+        if (rangeHeader != null && !rangeHeader.isEmpty()) {
+            long[] parsed = parseByteRange(rangeHeader, totalLength);
+            if (parsed == null) {
+                writeRangeNotSatisfiable(out, totalLength);
                 return null;
             }
-            return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY);
+            start = parsed[0];
+            end = parsed[1];
+            isPartial = true;
         }
-        ContentResolver resolver = appContext.getContentResolver();
-        return resolver.openFileDescriptor(uri, "r");
+        return new long[]{start, end, isPartial ? 1L : 0L};
+    }
+
+    private static void writeStreamHeaders(
+            OutputStream out,
+            MediaItem item,
+            boolean isPartial,
+            long start,
+            long end,
+            long totalLength,
+            long contentLength) throws IOException {
+        boolean isImage = item.getMediaType() == MediaType.IMAGE;
+        String transferMode = isImage ? "Interactive" : "Streaming";
+        String contentFeatures = isImage ? DLNA_INTERACTIVE_FEATURES : DLNA_STREAMING_FEATURES;
+
+        StringBuilder hdr = new StringBuilder();
+        if (isPartial) {
+            hdr.append("HTTP/1.1 206 Partial Content\r\n");
+            hdr.append("Content-Range: bytes ").append(start).append("-").append(end)
+                    .append("/").append(totalLength).append("\r\n");
+        } else {
+            hdr.append("HTTP/1.1 200 OK\r\n");
+        }
+        hdr.append("Accept-Ranges: bytes\r\n");
+        hdr.append("Content-Type: ").append(item.getMimeType()).append("\r\n");
+        hdr.append("Content-Length: ").append(contentLength).append("\r\n");
+        hdr.append("transferMode.dlna.org: ").append(transferMode).append("\r\n");
+        hdr.append("contentFeatures.dlna.org: ").append(contentFeatures).append("\r\n");
+        hdr.append("Access-Control-Allow-Origin: *\r\n");
+        hdr.append("Connection: close\r\n\r\n");
+
+        out.write(hdr.toString().getBytes(StandardCharsets.US_ASCII));
+        out.flush();
     }
 
     private static void seekInputStream(FileInputStream fis, long startOffset) throws IOException {

@@ -12,10 +12,13 @@ import android.provider.DocumentsContract;
 import android.provider.OpenableColumns;
 
 import com.oilij.lantvcast.model.MediaItem;
+import com.oilij.lantvcast.model.MediaType;
 
 import java.io.File;
+import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashSet;
@@ -33,10 +36,9 @@ public final class MediaUriHelper {
         void onScanError(String message);
     }
 
-    private static final int MAX_FOLDER_SCAN_DEPTH = 3;
-    private static final String[] VIDEO_EXTENSIONS = {
-            ".mp4", ".mkv", ".m4v", ".avi", ".mov", ".webm", ".ts", ".m2ts", ".flv", ".wmv"
-    };
+    private static final int MAX_SAF_SCAN_DEPTH = 3;
+    private static final int MAX_LOCAL_SCAN_DEPTH = 4;
+    private static final int MAX_LOCAL_SCAN_FILES = 500;
 
     private static final ExecutorService SCAN_EXECUTOR = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "LanTvCast-FolderScan");
@@ -54,52 +56,77 @@ public final class MediaUriHelper {
     private MediaUriHelper() {
     }
 
+    public static MediaItem fromFile(File file) {
+        if (file == null || !file.exists() || !file.isFile()) {
+            return null;
+        }
+        String name = file.getName();
+        String mime = MediaItem.resolveMimeType(name, null);
+        return MediaItem.create(Uri.fromFile(file), name, Math.max(0L, file.length()), mime);
+    }
+
+    public static List<MediaItem> resolveFilePaths(List<String> filePaths) {
+        if (filePaths == null || filePaths.isEmpty()) {
+            return Collections.emptyList();
+        }
+        List<MediaItem> items = new ArrayList<>(filePaths.size());
+        for (String path : filePaths) {
+            if (path == null || path.trim().isEmpty()) {
+                continue;
+            }
+            MediaItem item = fromFile(new File(path));
+            if (item != null) {
+                items.add(item);
+            }
+        }
+        return items;
+    }
+
     public static MediaItem resolveMediaItem(Context context, Uri uri) {
         if (context == null || uri == null) {
             return null;
         }
+        if ("file".equalsIgnoreCase(uri.getScheme()) && uri.getPath() != null) {
+            File file = new File(uri.getPath());
+            if (file.exists() && file.isFile()) {
+                return fromFile(file);
+            }
+        }
+
         ContentResolver resolver = context.getContentResolver();
         takePersistableReadPermission(resolver, uri);
 
         String displayName = null;
         long sizeBytes = -1L;
 
-        if ("file".equalsIgnoreCase(uri.getScheme()) && uri.getPath() != null) {
-            File file = new File(uri.getPath());
-            if (file.exists()) {
-                displayName = file.getName();
-                sizeBytes = file.length();
+        try (Cursor cursor = resolver.query(
+                uri,
+                new String[]{OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE},
+                null,
+                null,
+                null)) {
+            if (cursor != null && cursor.moveToFirst()) {
+                int nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                if (nameIdx >= 0 && !cursor.isNull(nameIdx)) {
+                    displayName = cursor.getString(nameIdx);
+                }
+                int sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE);
+                if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
+                    sizeBytes = cursor.getLong(sizeIdx);
+                }
             }
-        } else {
-            try (Cursor cursor = resolver.query(
-                    uri,
-                    new String[]{OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE},
-                    null,
-                    null,
-                    null)) {
-                if (cursor != null && cursor.moveToFirst()) {
-                    int nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
-                    if (nameIdx >= 0 && !cursor.isNull(nameIdx)) {
-                        displayName = cursor.getString(nameIdx);
-                    }
-                    int sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE);
-                    if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
-                        sizeBytes = cursor.getLong(sizeIdx);
+        } catch (Exception ignored) {
+        }
+
+        if (sizeBytes <= 0L) {
+            try (ParcelFileDescriptor pfd = resolver.openFileDescriptor(uri, "r")) {
+                if (pfd != null) {
+                    long statSize = pfd.getStatSize();
+                    if (statSize > 0L) {
+                        sizeBytes = statSize;
                     }
                 }
             } catch (Exception ignored) {
-            }
-
-            if (sizeBytes <= 0L) {
-                try (ParcelFileDescriptor pfd = resolver.openFileDescriptor(uri, "r")) {
-                    if (pfd != null) {
-                        long statSize = pfd.getStatSize();
-                        if (statSize > 0L) {
-                            sizeBytes = statSize;
-                        }
-                    }
-                } catch (Exception ignored) {
-                }
             }
         }
 
@@ -107,7 +134,7 @@ public final class MediaUriHelper {
             String lastSegment = uri.getLastPathSegment();
             displayName = (lastSegment != null && !lastSegment.trim().isEmpty())
                     ? lastSegment
-                    : "movie.mp4";
+                    : "media.mp4";
         }
 
         String detectedMime = null;
@@ -129,7 +156,9 @@ public final class MediaUriHelper {
             if (uri == null) {
                 continue;
             }
-            takePersistableReadPermission(resolver, uri);
+            if (!"file".equalsIgnoreCase(uri.getScheme())) {
+                takePersistableReadPermission(resolver, uri);
+            }
             MediaItem item = resolveMediaItem(context, uri);
             if (item != null) {
                 result.add(item);
@@ -138,7 +167,124 @@ public final class MediaUriHelper {
         return result;
     }
 
-    public static void scanVideoFolderAsync(Context context, Uri treeUri, FolderScanCallback callback) {
+    public static void scanLocalFolderAsync(
+            File rootDir,
+            MediaType filterOrNull,
+            FolderScanCallback callback) {
+        if (rootDir == null || !rootDir.exists() || !rootDir.isDirectory()) {
+            if (callback != null) {
+                MAIN_HANDLER.post(() -> callback.onScanError("Folder is unavailable"));
+            }
+            return;
+        }
+        SCAN_EXECUTOR.execute(() -> {
+            try {
+                List<MediaItem> found = scanLocalFolder(rootDir, filterOrNull);
+                if (callback != null) {
+                    MAIN_HANDLER.post(() -> callback.onScanComplete(found));
+                }
+            } catch (Exception ex) {
+                if (callback != null) {
+                    String msg = ex.getMessage() != null ? ex.getMessage() : "Unable to scan folder";
+                    MAIN_HANDLER.post(() -> callback.onScanError(msg));
+                }
+            }
+        });
+    }
+
+    public static List<MediaItem> scanLocalFolder(File rootDir, MediaType filterOrNull) {
+        if (rootDir == null || !rootDir.exists() || !rootDir.isDirectory()) {
+            return Collections.emptyList();
+        }
+        List<MediaItem> items = new ArrayList<>();
+        Set<String> visitedDirs = new HashSet<>();
+        scanLocalRecursive(rootDir, 0, filterOrNull, visitedDirs, items);
+        items.sort(NATURAL_NAME_COMPARATOR);
+        return items;
+    }
+
+    private static void scanLocalRecursive(
+            File dir,
+            int depth,
+            MediaType filterOrNull,
+            Set<String> visitedDirs,
+            List<MediaItem> outItems) {
+        if (depth > MAX_LOCAL_SCAN_DEPTH || outItems.size() >= MAX_LOCAL_SCAN_FILES) {
+            return;
+        }
+        if (depth > 0 && shouldSkipLocalDirectory(dir)) {
+            return;
+        }
+        String dirKey;
+        try {
+            dirKey = dir.getCanonicalPath();
+        } catch (IOException ex) {
+            dirKey = dir.getAbsolutePath();
+        }
+        if (!visitedDirs.add(dirKey)) {
+            return;
+        }
+
+        File[] children = dir.listFiles();
+        if (children == null || children.length == 0) {
+            return;
+        }
+        Arrays.sort(children, (f1, f2) -> compareNaturalStrings(f1.getName(), f2.getName()));
+
+        List<File> subDirs = new ArrayList<>();
+        for (File child : children) {
+            if (outItems.size() >= MAX_LOCAL_SCAN_FILES) {
+                break;
+            }
+            String name = child.getName();
+            if (name.isEmpty() || name.startsWith(".")) {
+                continue;
+            }
+            if (child.isDirectory()) {
+                if (depth < MAX_LOCAL_SCAN_DEPTH && !shouldSkipLocalDirectory(child)) {
+                    subDirs.add(child);
+                }
+            } else if (child.isFile() && child.canRead()) {
+                if (MediaItem.isSupportedMediaFile(name, null)) {
+                    MediaItem item = fromFile(child);
+                    if (item != null && (filterOrNull == null || item.getMediaType() == filterOrNull)) {
+                        outItems.add(item);
+                    }
+                }
+            }
+        }
+
+        for (File subDir : subDirs) {
+            if (outItems.size() >= MAX_LOCAL_SCAN_FILES) {
+                break;
+            }
+            scanLocalRecursive(subDir, depth + 1, filterOrNull, visitedDirs, outItems);
+        }
+    }
+
+    public static boolean shouldSkipLocalDirectory(File dir) {
+        if (dir == null) {
+            return true;
+        }
+        String name = dir.getName();
+        if (name.isEmpty() || name.startsWith(".")) {
+            return true;
+        }
+        String lowerName = name.toLowerCase(Locale.US);
+        if ("thumbnails".equals(lowerName) || ".thumbnails".equals(lowerName)) {
+            return true;
+        }
+        File parent = dir.getParentFile();
+        if (parent != null && "android".equalsIgnoreCase(parent.getName())) {
+            if ("data".equals(lowerName) || "obb".equals(lowerName)) {
+                return true;
+            }
+        }
+        String pathLower = dir.getAbsolutePath().toLowerCase(Locale.US);
+        return pathLower.endsWith("/android/data") || pathLower.endsWith("/android/obb");
+    }
+
+    public static void scanMediaFolderAsync(Context context, Uri treeUri, FolderScanCallback callback) {
         if (context == null || treeUri == null) {
             if (callback != null) {
                 MAIN_HANDLER.post(() -> callback.onScanError("Invalid folder"));
@@ -148,7 +294,7 @@ public final class MediaUriHelper {
         final Context appContext = context.getApplicationContext();
         SCAN_EXECUTOR.execute(() -> {
             try {
-                List<MediaItem> found = scanVideoFolder(appContext, treeUri);
+                List<MediaItem> found = scanMediaFolder(appContext, treeUri);
                 if (callback != null) {
                     MAIN_HANDLER.post(() -> callback.onScanComplete(found));
                 }
@@ -162,10 +308,10 @@ public final class MediaUriHelper {
     }
 
     /**
-     * Scans a SAF folder tree URI for video files up to depth 3 and returns them naturally sorted.
+     * Scans a SAF folder tree URI for video, audio, and image files up to depth 3 and returns them naturally sorted.
      * Must be called from a background thread.
      */
-    public static List<MediaItem> scanVideoFolder(Context context, Uri treeUri) {
+    public static List<MediaItem> scanMediaFolder(Context context, Uri treeUri) {
         if (context == null || treeUri == null) {
             return Collections.emptyList();
         }
@@ -196,7 +342,7 @@ public final class MediaUriHelper {
             int depth,
             Set<String> visitedDirs,
             List<MediaItem> outItems) {
-        if (depth > MAX_FOLDER_SCAN_DEPTH || !visitedDirs.add(parentDocId)) {
+        if (depth > MAX_SAF_SCAN_DEPTH || !visitedDirs.add(parentDocId)) {
             return;
         }
         Uri childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId);
@@ -226,10 +372,10 @@ public final class MediaUriHelper {
                 long size = sizeIdx >= 0 && !cursor.isNull(sizeIdx) ? cursor.getLong(sizeIdx) : 0L;
 
                 if (DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)) {
-                    if (depth < MAX_FOLDER_SCAN_DEPTH) {
+                    if (depth < MAX_SAF_SCAN_DEPTH) {
                         subDirIds.add(docId);
                     }
-                } else if (isVideoFile(name, mime)) {
+                } else if (MediaItem.isSupportedMediaFile(name, mime)) {
                     Uri docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId);
                     MediaItem item = MediaItem.create(docUri, name, Math.max(0L, size), mime);
                     outItems.add(item);
@@ -271,22 +417,6 @@ public final class MediaUriHelper {
         } catch (Exception ignored) {
             // Transient ACTION_SEND / ACTION_VIEW or non-persistable URIs are expected to throw.
         }
-    }
-
-    private static boolean isVideoFile(String displayName, String mimeType) {
-        if (mimeType != null && mimeType.toLowerCase(Locale.US).startsWith("video/")) {
-            return true;
-        }
-        if (displayName == null) {
-            return false;
-        }
-        String lower = displayName.toLowerCase(Locale.US);
-        for (String ext : VIDEO_EXTENSIONS) {
-            if (lower.endsWith(ext)) {
-                return true;
-            }
-        }
-        return false;
     }
 
     public static int compareNaturalStrings(String a, String b) {

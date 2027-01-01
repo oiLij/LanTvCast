@@ -19,8 +19,10 @@ public final class SoapClient {
             "urn:schemas-upnp-org:service:AVTransport:1";
     public static final String SERVICE_RENDERING_CONTROL =
             "urn:schemas-upnp-org:service:RenderingControl:1";
-    private static final String DLNA_PROTOCOL_FEATURES =
+    private static final String DLNA_STREAMING_FEATURES =
             "DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000";
+    private static final String DLNA_INTERACTIVE_FEATURES =
+            "DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=00D00000000000000000000000000000";
     private static final int TIMEOUT_MS = 3000;
 
     public static final class SoapHttpException extends IOException {
@@ -148,10 +150,27 @@ public final class SoapClient {
     }
 
     private static String buildDidlLiteXml(String streamUrl, MediaItem item) {
-        String title = item != null ? item.getDisplayName() : "Movie";
+        String title = item != null ? item.getDisplayName() : "Media";
         String mime = item != null ? item.getMimeType() : "video/mp4";
         long size = item != null ? item.getFileSizeBytes() : 0L;
-        String protocolInfo = "http-get:*:" + mime + ":" + DLNA_PROTOCOL_FEATURES;
+        com.oilij.lantvcast.model.MediaType type = item != null
+                ? item.getMediaType()
+                : com.oilij.lantvcast.model.MediaType.VIDEO;
+
+        String upnpClass;
+        String protocolFeatures;
+        if (type == com.oilij.lantvcast.model.MediaType.IMAGE) {
+            upnpClass = "object.item.imageItem.photo";
+            protocolFeatures = DLNA_INTERACTIVE_FEATURES;
+        } else if (type == com.oilij.lantvcast.model.MediaType.AUDIO) {
+            upnpClass = "object.item.audioItem.musicTrack";
+            protocolFeatures = DLNA_STREAMING_FEATURES;
+        } else {
+            upnpClass = "object.item.videoItem.movie";
+            protocolFeatures = DLNA_STREAMING_FEATURES;
+        }
+
+        String protocolInfo = "http-get:*:" + mime + ":" + protocolFeatures;
         String sizeAttr = size > 0L ? " size=\"" + size + "\"" : "";
 
         return "<DIDL-Lite xmlns=\"urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/\" "
@@ -159,7 +178,7 @@ public final class SoapClient {
                 + "xmlns:upnp=\"urn:schemas-upnp-org:metadata-1-0/upnp/\">"
                 + "<item id=\"0\" parentID=\"-1\" restricted=\"1\">"
                 + "<dc:title>" + xmlEscape(title) + "</dc:title>"
-                + "<upnp:class>object.item.videoItem.movie</upnp:class>"
+                + "<upnp:class>" + upnpClass + "</upnp:class>"
                 + "<res protocolInfo=\"" + xmlEscape(protocolInfo) + "\"" + sizeAttr + ">"
                 + xmlEscape(streamUrl)
                 + "</res>"

@@ -37,6 +37,7 @@ import com.oilij.lantvcast.model.CastMode;
 import com.oilij.lantvcast.model.DlnaDevice;
 import com.oilij.lantvcast.model.HistoryEntry;
 import com.oilij.lantvcast.model.MediaItem;
+import com.oilij.lantvcast.model.MediaType;
 import com.oilij.lantvcast.model.PlaybackState;
 import com.oilij.lantvcast.net.NetworkUtils;
 import com.oilij.lantvcast.prefs.CastPrefs;
@@ -49,7 +50,9 @@ import com.oilij.lantvcast.util.MediaUriHelper;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -281,6 +284,108 @@ public final class CastService extends Service implements PlaybackStateListener 
         notifyQueueUpdated();
     }
 
+    public synchronized int appendToQueue(List<MediaItem> newItems) {
+        if (newItems == null || newItems.isEmpty()) {
+            return 0;
+        }
+        Set<String> existingUris = new HashSet<>(queue.size());
+        for (MediaItem existing : queue) {
+            if (existing != null && existing.getVideoUri() != null) {
+                existingUris.add(existing.getVideoUri().toString());
+            }
+        }
+        boolean wasEmpty = queue.isEmpty();
+        int added = 0;
+        for (MediaItem item : newItems) {
+            if (item == null || item.getVideoUri() == null) {
+                continue;
+            }
+            String uriStr = item.getVideoUri().toString();
+            if (existingUris.add(uriStr)) {
+                queue.add(item);
+                added++;
+            }
+        }
+        if (wasEmpty && !queue.isEmpty()) {
+            currentQueueIndex = 0;
+            currentMediaItem = queue.get(0);
+            if (httpRangeServer != null) {
+                httpRangeServer.setCurrentItem(currentMediaItem);
+            }
+        }
+        if (added > 0) {
+            syncWebQueueSnapshot();
+            notifyQueueUpdated();
+        }
+        return added;
+    }
+
+    public void removeQueueItem(int index) {
+        boolean stoppedActive = false;
+        MediaItem stoppedItem = null;
+        synchronized (this) {
+            if (index < 0 || index >= queue.size()) {
+                return;
+            }
+            boolean removingActive = (index == currentQueueIndex)
+                    && activeEngine != null
+                    && activeEngine.isActive();
+            if (removingActive) {
+                stoppedActive = true;
+                stoppedItem = currentMediaItem;
+                userStopped = true;
+                saveProgressImmediate(stoppedItem, lastKnownPosMs, lastKnownDurMs,
+                        currentPlaybackState.isPendingResume());
+                stopActiveEngineOnly();
+            }
+
+            queue.remove(index);
+            if (queue.isEmpty()) {
+                currentQueueIndex = -1;
+                currentMediaItem = null;
+            } else if (index < currentQueueIndex) {
+                currentQueueIndex--;
+            } else if (index == currentQueueIndex) {
+                if (currentQueueIndex >= queue.size()) {
+                    currentQueueIndex = queue.size() - 1;
+                }
+                currentMediaItem = queue.get(currentQueueIndex);
+            }
+
+            if (httpRangeServer != null) {
+                httpRangeServer.setCurrentItem(currentMediaItem);
+            }
+        }
+
+        if (stoppedActive) {
+            releaseLocks();
+            if (mediaSession != null) {
+                mediaSession.setActive(false);
+            }
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE);
+            onPlaybackStateChanged(PlaybackState.idle(selectedMode));
+        }
+
+        syncWebQueueSnapshot();
+        notifyQueueUpdated();
+    }
+
+    public void clearQueue() {
+        if (activeEngine != null && activeEngine.isActive()) {
+            stopCast();
+        }
+        synchronized (this) {
+            queue.clear();
+            currentQueueIndex = -1;
+            currentMediaItem = null;
+            if (httpRangeServer != null) {
+                httpRangeServer.setCurrentItem(null);
+            }
+        }
+        syncWebQueueSnapshot();
+        notifyQueueUpdated();
+    }
+
     public void setMediaItem(MediaItem item) {
         if (item == null) {
             setQueue(Collections.emptyList(), -1);
@@ -419,7 +524,7 @@ public final class CastService extends Service implements PlaybackStateListener 
         notifyQueueUpdated();
 
         long startPositionMs = 0L;
-        if (resumeFromSaved) {
+        if (resumeFromSaved && targetItem.isSeekable()) {
             long savedPos = historyStore.getSavedPositionMs(targetItem);
             if (savedPos >= HistoryEntry.MIN_RESUME_MS) {
                 startPositionMs = Math.max(0L, savedPos - 3_000L);
@@ -448,7 +553,8 @@ public final class CastService extends Service implements PlaybackStateListener 
             if (currentQueueIndex > 0) {
                 prevIdx = currentQueueIndex - 1;
             } else {
-                if (activeEngine != null && activeEngine.isActive()) {
+                if (activeEngine != null && activeEngine.isActive()
+                        && (currentMediaItem == null || currentMediaItem.isSeekable())) {
                     seekTo(0L);
                     return null;
                 }
@@ -741,7 +847,11 @@ public final class CastService extends Service implements PlaybackStateListener 
             if (state.getPositionMs() > 0L && !state.isPendingResume()) {
                 lastKnownPosMs = state.getPositionMs();
             }
-            if (!state.isPendingResume() && state.isPlaying() && state.getPositionMs() >= HistoryEntry.MIN_RESUME_MS) {
+            if (currentMediaItem != null
+                    && currentMediaItem.isSeekable()
+                    && !state.isPendingResume()
+                    && state.isPlaying()
+                    && state.getPositionMs() >= HistoryEntry.MIN_RESUME_MS) {
                 final MediaItem itemSnap = currentMediaItem;
                 final long posSnap = state.getPositionMs();
                 final long durSnap = state.getDurationMs() > 0L ? state.getDurationMs() : lastKnownDurMs;
@@ -775,6 +885,9 @@ public final class CastService extends Service implements PlaybackStateListener 
         if (completionHandledForSession || userStopped) {
             return;
         }
+        if (currentMediaItem != null && currentMediaItem.getMediaType() == MediaType.IMAGE) {
+            return;
+        }
         if (!sawPlayingState || lastKnownDurMs <= HistoryEntry.MIN_RESUME_MS) {
             return;
         }
@@ -788,7 +901,7 @@ public final class CastService extends Service implements PlaybackStateListener 
 
         final MediaItem completedItem = currentMediaItem;
         final long durSnap = lastKnownDurMs;
-        if (completedItem != null) {
+        if (completedItem != null && completedItem.isSeekable()) {
             bgExecutor.execute(() -> {
                 historyStore.markCompleted(completedItem, durSnap);
                 syncWebQueueSnapshot();
@@ -815,7 +928,7 @@ public final class CastService extends Service implements PlaybackStateListener 
                 stopActiveEngineOnly();
                 releaseLocks();
                 ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE);
-                String name = completedItem != null ? completedItem.getDisplayName() : "Video";
+                String name = completedItem != null ? completedItem.getDisplayName() : "Media";
                 onPlaybackStateChanged(PlaybackState.idle(mode, "Finished · " + name));
             });
         }
@@ -831,7 +944,7 @@ public final class CastService extends Service implements PlaybackStateListener 
 
         saveProgressImmediate(itemSnap, posSnap, durSnap, pendingResumeSnap);
 
-        long savedPos = (!pendingResumeSnap && posSnap >= HistoryEntry.MIN_RESUME_MS)
+        long savedPos = (itemSnap != null && itemSnap.isSeekable() && !pendingResumeSnap && posSnap >= HistoryEntry.MIN_RESUME_MS)
                 ? posSnap
                 : historyStore.getSavedPositionMs(itemSnap);
 
@@ -855,7 +968,8 @@ public final class CastService extends Service implements PlaybackStateListener 
             long positionMs,
             long durationMs,
             boolean wasPendingResume) {
-        if (item == null || wasPendingResume || positionMs < HistoryEntry.MIN_RESUME_MS) {
+        if (item == null || item.getMediaType() == MediaType.IMAGE
+                || wasPendingResume || positionMs < HistoryEntry.MIN_RESUME_MS) {
             return;
         }
         bgExecutor.execute(() -> {
@@ -879,11 +993,12 @@ public final class CastService extends Service implements PlaybackStateListener 
         List<WebReceiverState.QueueItemView> views = new ArrayList<>(copy.size());
         for (int i = 0; i < copy.size(); i++) {
             MediaItem item = copy.get(i);
-            HistoryEntry entry = historyStore.findEntry(item);
+            HistoryEntry entry = item.isSeekable() ? historyStore.findEntry(item) : null;
             String resumeLabel = (entry != null && entry.hasResumePosition())
                     ? MediaUriHelper.formatDuration(entry.getPositionMs())
                     : "";
-            views.add(new WebReceiverState.QueueItemView(i, item.getDisplayName(), resumeLabel));
+            views.add(new WebReceiverState.QueueItemView(
+                    i, item.getDisplayName(), resumeLabel, item.getMediaType()));
         }
         webReceiverState.setQueueSnapshot(curIdx, views);
     }
@@ -980,13 +1095,14 @@ public final class CastService extends Service implements PlaybackStateListener 
         if (mediaSession == null) return;
         mediaSession.setActive(state.isActive());
 
+        boolean isImage = currentMediaItem != null && currentMediaItem.getMediaType() == MediaType.IMAGE;
         String title = currentMediaItem != null
                 ? currentMediaItem.getDisplayName()
                 : getString(R.string.app_name);
         mediaSession.setMetadata(new MediaMetadataCompat.Builder()
                 .putString(MediaMetadataCompat.METADATA_KEY_TITLE, title)
                 .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, state.getTargetName())
-                .putLong(MediaMetadataCompat.METADATA_KEY_DURATION, state.getDurationMs())
+                .putLong(MediaMetadataCompat.METADATA_KEY_DURATION, isImage ? 0L : state.getDurationMs())
                 .build());
 
         int pbState;
@@ -998,13 +1114,15 @@ public final class CastService extends Service implements PlaybackStateListener 
             pbState = PlaybackStateCompat.STATE_PAUSED;
         }
 
-        long actions = PlaybackStateCompat.ACTION_PLAY
-                | PlaybackStateCompat.ACTION_PAUSE
-                | PlaybackStateCompat.ACTION_PLAY_PAUSE
-                | PlaybackStateCompat.ACTION_STOP
-                | PlaybackStateCompat.ACTION_SEEK_TO
-                | PlaybackStateCompat.ACTION_REWIND
-                | PlaybackStateCompat.ACTION_FAST_FORWARD;
+        long actions = PlaybackStateCompat.ACTION_STOP;
+        if (!isImage) {
+            actions |= PlaybackStateCompat.ACTION_PLAY
+                    | PlaybackStateCompat.ACTION_PAUSE
+                    | PlaybackStateCompat.ACTION_PLAY_PAUSE
+                    | PlaybackStateCompat.ACTION_SEEK_TO
+                    | PlaybackStateCompat.ACTION_REWIND
+                    | PlaybackStateCompat.ACTION_FAST_FORWARD;
+        }
         if (getQueue().size() > 1) {
             actions |= PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS
                     | PlaybackStateCompat.ACTION_SKIP_TO_NEXT;
@@ -1012,7 +1130,8 @@ public final class CastService extends Service implements PlaybackStateListener 
 
         mediaSession.setPlaybackState(new PlaybackStateCompat.Builder()
                 .setActions(actions)
-                .setState(pbState, state.getPositionMs(), state.isPlaying() ? state.getPlaybackSpeed() : 0.0f)
+                .setState(pbState, isImage ? 0L : state.getPositionMs(),
+                        (!isImage && state.isPlaying()) ? state.getPlaybackSpeed() : 0.0f)
                 .build());
     }
 
@@ -1051,14 +1170,20 @@ public final class CastService extends Service implements PlaybackStateListener 
         PendingIntent prevPending = serviceActionPendingIntent(5, ACTION_PREV_TRACK);
         PendingIntent nextPending = serviceActionPendingIntent(6, ACTION_NEXT_TRACK);
 
+        boolean isImage = currentMediaItem != null && currentMediaItem.getMediaType() == MediaType.IMAGE;
         String title = currentMediaItem != null
                 ? currentMediaItem.getDisplayName()
                 : getString(R.string.app_name);
-        String timeStr = MediaUriHelper.formatDuration(state.getPositionMs())
-                + " / "
-                + MediaUriHelper.formatDuration(state.getDurationMs());
-        String subText = (state.getTargetName().isEmpty() ? state.getStatusText() : state.getTargetName())
-                + " · " + timeStr;
+        String targetOrStatus = state.getTargetName().isEmpty() ? state.getStatusText() : state.getTargetName();
+        String subText;
+        if (isImage) {
+            subText = targetOrStatus + " · Photo";
+        } else {
+            String timeStr = MediaUriHelper.formatDuration(state.getPositionMs())
+                    + " / "
+                    + MediaUriHelper.formatDuration(state.getDurationMs());
+            subText = targetOrStatus + " · " + timeStr;
+        }
 
         int playPauseIcon = state.isPlaying() ? R.drawable.ic_pause : R.drawable.ic_play;
         String playPauseLabel = state.isPlaying() ? "Pause" : "Play";
@@ -1074,7 +1199,15 @@ public final class CastService extends Service implements PlaybackStateListener 
                 .setOnlyAlertOnce(true)
                 .setVisibility(NotificationCompat.VISIBILITY_PUBLIC);
 
-        if (hasQueue) {
+        if (isImage) {
+            if (hasQueue) {
+                builder.addAction(R.drawable.ic_skip_previous, getString(R.string.prev_track), prevPending)
+                        .addAction(R.drawable.ic_skip_next, getString(R.string.next_track), nextPending)
+                        .addAction(R.drawable.ic_stop, getString(R.string.stop_cast), stopPending);
+            } else {
+                builder.addAction(R.drawable.ic_stop, getString(R.string.stop_cast), stopPending);
+            }
+        } else if (hasQueue) {
             builder.addAction(R.drawable.ic_skip_previous, getString(R.string.prev_track), prevPending)
                     .addAction(playPauseIcon, playPauseLabel, togglePending)
                     .addAction(R.drawable.ic_skip_next, getString(R.string.next_track), nextPending)
@@ -1087,9 +1220,17 @@ public final class CastService extends Service implements PlaybackStateListener 
         }
 
         if (mediaSession != null) {
-            builder.setStyle(new MediaStyle()
-                    .setMediaSession(mediaSession.getSessionToken())
-                    .setShowActionsInCompactView(0, 1, 2));
+            MediaStyle style = new MediaStyle().setMediaSession(mediaSession.getSessionToken());
+            if (isImage) {
+                if (hasQueue) {
+                    style.setShowActionsInCompactView(0, 1, 2);
+                } else {
+                    style.setShowActionsInCompactView(0);
+                }
+            } else {
+                style.setShowActionsInCompactView(0, 1, 2);
+            }
+            builder.setStyle(style);
         }
 
         return builder.build();

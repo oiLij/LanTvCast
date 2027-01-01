@@ -200,7 +200,7 @@
                     android:orientation="horizontal">
 
                     <com.google.android.material.button.MaterialButton
-                        android:id="@+id/btnPickVideo"
+                        android:id="@+id/btnBrowseStorage"
                         style="@style/Widget.Material3.Button.TonalButton"
                         android:layout_width="0dp"
                         android:layout_height="wrap_content"
@@ -208,11 +208,11 @@
                         android:layout_weight="1"
                         android:ellipsize="end"
                         android:maxLines="1"
-                        android:text="@string/pick_files"
-                        app:icon="@drawable/ic_movie" />
+                        android:text="@string/browse_storage"
+                        app:icon="@drawable/ic_storage" />
 
                     <com.google.android.material.button.MaterialButton
-                        android:id="@+id/btnPickFolder"
+                        android:id="@+id/btnAddFilesSaf"
                         style="@style/Widget.Material3.Button.TonalButton"
                         android:layout_width="0dp"
                         android:layout_height="wrap_content"
@@ -220,7 +220,7 @@
                         android:layout_weight="1"
                         android:ellipsize="end"
                         android:maxLines="1"
-                        android:text="@string/pick_folder"
+                        android:text="@string/add_files_saf"
                         app:icon="@drawable/ic_folder" />
                 </LinearLayout>
 
@@ -313,6 +313,17 @@
                             android:layout_height="wrap_content"
                             android:checked="true"
                             android:text="@string/auto_next"
+                            android:textAppearance="?attr/textAppearanceLabelMedium" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnClearQueue"
+                            style="@style/Widget.Material3.Button.TextButton"
+                            android:layout_width="wrap_content"
+                            android:layout_height="36dp"
+                            android:layout_marginStart="4dp"
+                            android:minWidth="0dp"
+                            android:paddingHorizontal="8dp"
+                            android:text="@string/clear_queue"
                             android:textAppearance="?attr/textAppearanceLabelMedium" />
                     </LinearLayout>
 
@@ -804,6 +815,7 @@
                     android:progress="0" />
 
                 <LinearLayout
+                    android:id="@+id/layoutTimestamps"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:orientation="horizontal">
@@ -895,6 +907,7 @@
 
                 <!-- Volume row -->
                 <LinearLayout
+                    android:id="@+id/layoutVolumeRow"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="12dp"

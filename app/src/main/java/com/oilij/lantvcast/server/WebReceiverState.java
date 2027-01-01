@@ -1,5 +1,7 @@
 package com.oilij.lantvcast.server;
 
+import com.oilij.lantvcast.model.MediaType;
+
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -17,17 +19,24 @@ public final class WebReceiverState {
         public final int index;
         public final String title;
         public final String resumeLabel;
+        public final String mediaType;
 
         public QueueItemView(int index, String title, String resumeLabel) {
+            this(index, title, resumeLabel, MediaType.VIDEO);
+        }
+
+        public QueueItemView(int index, String title, String resumeLabel, MediaType mediaType) {
             this.index = index;
             this.title = title != null ? title : "";
             this.resumeLabel = resumeLabel != null ? resumeLabel : "";
+            this.mediaType = (mediaType != null ? mediaType : MediaType.VIDEO).name();
         }
     }
 
     private String streamUrl = "";
     private String title = "";
     private String token = "";
+    private MediaType mediaType = MediaType.VIDEO;
     private long startSec = 0L;
 
     private long commandSeq = 0L;
@@ -52,14 +61,26 @@ public final class WebReceiverState {
     }
 
     public synchronized void setMedia(String streamUrl, String title, String token) {
-        setMedia(streamUrl, title, token, 0L);
+        setMedia(streamUrl, title, token, MediaType.VIDEO, 0L);
     }
 
     public synchronized void setMedia(String streamUrl, String title, String token, long startPositionMs) {
+        setMedia(streamUrl, title, token, MediaType.VIDEO, startPositionMs);
+    }
+
+    public synchronized void setMedia(
+            String streamUrl,
+            String title,
+            String token,
+            MediaType mediaType,
+            long startPositionMs) {
         this.streamUrl = streamUrl != null ? streamUrl : "";
         this.title = title != null ? title : "";
         this.token = token != null ? token : "";
-        this.startSec = startPositionMs >= 5_000L ? (startPositionMs / 1000L) : 0L;
+        this.mediaType = mediaType != null ? mediaType : MediaType.VIDEO;
+        this.startSec = (this.mediaType != MediaType.IMAGE && startPositionMs >= 5_000L)
+                ? (startPositionMs / 1000L)
+                : 0L;
         this.playing = false;
         this.ended = false;
         this.positionMs = 0L;
@@ -73,6 +94,7 @@ public final class WebReceiverState {
         this.streamUrl = "";
         this.title = "";
         this.token = "";
+        this.mediaType = MediaType.VIDEO;
         this.startSec = 0L;
         this.playing = false;
         this.ended = false;
@@ -109,6 +131,7 @@ public final class WebReceiverState {
             root.put("streamUrl", streamUrl);
             root.put("title", title);
             root.put("token", token);
+            root.put("mediaType", mediaType.name());
             root.put("startSec", startSec);
             if (commandSeq > lastSeq && !commandAction.isEmpty()) {
                 JSONObject cmd = new JSONObject();
@@ -134,6 +157,7 @@ public final class WebReceiverState {
                 obj.put("index", item.index);
                 obj.put("title", item.title);
                 obj.put("resumeLabel", item.resumeLabel);
+                obj.put("mediaType", item.mediaType);
                 arr.put(obj);
             }
             root.put("items", arr);
@@ -232,7 +256,8 @@ public final class WebReceiverState {
                 lastError,
                 title,
                 streamUrl,
-                token
+                token,
+                mediaType
         );
     }
 
@@ -248,6 +273,7 @@ public final class WebReceiverState {
         public final String title;
         public final String streamUrl;
         public final String token;
+        public final MediaType mediaType;
 
         public Snapshot(
                 boolean clientConnected,
@@ -260,7 +286,8 @@ public final class WebReceiverState {
                 String lastError,
                 String title,
                 String streamUrl,
-                String token) {
+                String token,
+                MediaType mediaType) {
             this.clientConnected = clientConnected;
             this.playing = playing;
             this.ended = ended;
@@ -272,6 +299,7 @@ public final class WebReceiverState {
             this.title = title;
             this.streamUrl = streamUrl;
             this.token = token;
+            this.mediaType = mediaType != null ? mediaType : MediaType.VIDEO;
         }
     }
 }
