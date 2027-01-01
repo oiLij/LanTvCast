@@ -40,10 +40,22 @@ public final class DlnaDiscovery {
         void onScanError(String message);
     }
 
-    private static final int TCP_SCAN_TIMEOUT_MS = 450;
+    private static final int TCP_SCAN_TIMEOUT_MS = 380;
     private static final int XML_FETCH_TIMEOUT_MS = 1500;
+    private static final int PORT_ORSAY = 7676;
+    private static final int PORT_TIZEN = 9197;
     private static final String SSDP_ADDR = "239.255.255.250";
     private static final int SSDP_PORT = 1900;
+    private static final String[] ORSAY_PRIORITY_PATHS = {
+            "/smp_15_",
+            "/smp_18_",
+            "/smp_25_",
+            "/smp_7_",
+            "/smp_2_",
+            "/smp_10_",
+            "/smp_20_"
+    };
+    private static final List<String> ORSAY_ALL_PATHS = buildOrsayPaths();
 
     private final Context appContext;
     private final AtomicBoolean scanning = new AtomicBoolean(false);
@@ -51,6 +63,20 @@ public final class DlnaDiscovery {
 
     public DlnaDiscovery(Context context) {
         this.appContext = context.getApplicationContext();
+    }
+
+    private static List<String> buildOrsayPaths() {
+        List<String> paths = new ArrayList<>(30);
+        for (String p : ORSAY_PRIORITY_PATHS) {
+            paths.add(p);
+        }
+        for (int i = 1; i <= 30; i++) {
+            String candidate = "/smp_" + i + "_";
+            if (!paths.contains(candidate)) {
+                paths.add(candidate);
+            }
+        }
+        return paths;
     }
 
     public boolean isScanning() {
@@ -84,7 +110,7 @@ public final class DlnaDiscovery {
                 pool.execute(() -> {
                     try {
                         if (savedOrManualIp != null && !savedOrManualIp.trim().isEmpty()) {
-                            probeIpOrUrl(savedOrManualIp.trim(), seenKeys, listener);
+                            probeIpOrUrl(savedOrManualIp.trim(), seenKeys, listener, true);
                         }
                     } finally {
                         phaseLatch.countDown();
@@ -100,16 +126,16 @@ public final class DlnaDiscovery {
                     }
                 });
 
-                // 3. Fast Hotspot Subnet :9197 TCP Scanner
+                // 3. Fast Hotspot Subnet Dual-Port (:7676 Orsay + :9197 Tizen) TCP Scanner
                 pool.execute(() -> {
                     try {
-                        runSubnet9197Scan(seenKeys, listener, pool);
+                        runSubnetDualPortScan(seenKeys, listener, pool);
                     } finally {
                         phaseLatch.countDown();
                     }
                 });
 
-                phaseLatch.await(8, TimeUnit.SECONDS);
+                phaseLatch.await(11, TimeUnit.SECONDS);
             } catch (InterruptedException ignored) {
                 Thread.currentThread().interrupt();
             } catch (Exception ex) {
@@ -132,7 +158,7 @@ public final class DlnaDiscovery {
     public void probeSingleTarget(String ipOrUrl, DiscoveryListener listener) {
         Thread t = new Thread(() -> {
             Set<String> seenKeys = ConcurrentHashMap.newKeySet();
-            boolean found = probeIpOrUrl(ipOrUrl, seenKeys, listener);
+            boolean found = probeIpOrUrl(ipOrUrl, seenKeys, listener, false);
             if (!found && listener != null) {
                 listener.onScanError("No DLNA renderer found at " + ipOrUrl);
             }
@@ -144,33 +170,92 @@ public final class DlnaDiscovery {
         t.start();
     }
 
-    private boolean probeIpOrUrl(String rawInput, Set<String> seenKeys, DiscoveryListener listener) {
+    private boolean probeIpOrUrl(
+            String rawInput,
+            Set<String> seenKeys,
+            DiscoveryListener listener,
+            boolean respectScanningFlag) {
         if (rawInput == null || rawInput.trim().isEmpty()) {
             return false;
         }
         String target = rawInput.trim();
-        List<String> candidateUrls = new ArrayList<>();
         if (target.startsWith("http://") || target.startsWith("https://")) {
-            candidateUrls.add(target);
-        } else {
-            String host = target;
-            if (host.contains(":")) {
-                candidateUrls.add("http://" + host + "/dmr");
-                host = host.substring(0, host.indexOf(':'));
-            }
-            candidateUrls.add("http://" + host + ":9197/dmr");
-            candidateUrls.add("http://" + host + ":7676/smp_15_");
-            candidateUrls.add("http://" + host + ":7676/smp_18_");
-            candidateUrls.add("http://" + host + ":7676/smp_2_");
+            DlnaDevice device = fetchAndParseDevice(target);
+            return device != null && emitDevice(device, seenKeys, listener);
         }
 
-        for (String url : candidateUrls) {
-            DlnaDevice device = fetchAndParseDevice(url);
-            if (device != null && emitDevice(device, seenKeys, listener)) {
+        String host = target;
+        int explicitPort = -1;
+        int colonIdx = target.indexOf(':');
+        if (colonIdx > 0) {
+            host = target.substring(0, colonIdx).trim();
+            try {
+                explicitPort = Integer.parseInt(target.substring(colonIdx + 1).trim());
+            } catch (NumberFormatException ignored) {
+                explicitPort = -1;
+            }
+        }
+        if (host.isEmpty()) {
+            return false;
+        }
+
+        boolean foundAny = false;
+        if (explicitPort > 0 && explicitPort != PORT_TIZEN && explicitPort != PORT_ORSAY) {
+            DlnaDevice customDev = fetchAndParseDevice("http://" + host + ":" + explicitPort + "/dmr");
+            if (customDev != null && emitDevice(customDev, seenKeys, listener)) {
+                foundAny = true;
+            }
+        }
+
+        if (explicitPort == PORT_TIZEN || explicitPort <= 0 || !foundAny) {
+            if (isPortReachable(host, PORT_TIZEN, TCP_SCAN_TIMEOUT_MS)) {
+                DlnaDevice tizenDev = fetchAndParseDevice("http://" + host + ":" + PORT_TIZEN + "/dmr");
+                if (tizenDev != null && emitDevice(tizenDev, seenKeys, listener)) {
+                    foundAny = true;
+                }
+            }
+        }
+
+        if (explicitPort == PORT_ORSAY || explicitPort <= 0 || !foundAny) {
+            if (isPortReachable(host, PORT_ORSAY, TCP_SCAN_TIMEOUT_MS)) {
+                if (probeOrsayHost(host, seenKeys, listener, respectScanningFlag)) {
+                    foundAny = true;
+                }
+            }
+        }
+
+        return foundAny;
+    }
+
+    private boolean probeOrsayHost(
+            String ip,
+            Set<String> seenKeys,
+            DiscoveryListener listener,
+            boolean respectScanningFlag) {
+        for (String path : ORSAY_ALL_PATHS) {
+            if (respectScanningFlag && !scanning.get()) {
+                return false;
+            }
+            if (Thread.currentThread().isInterrupted()) {
+                return false;
+            }
+            String url = "http://" + ip + ":" + PORT_ORSAY + path;
+            DlnaDevice dev = fetchAndParseDevice(url);
+            if (dev != null) {
+                emitDevice(dev, seenKeys, listener);
                 return true;
             }
         }
         return false;
+    }
+
+    private static boolean isPortReachable(String host, int port, int timeoutMs) {
+        try (Socket s = new Socket()) {
+            s.connect(new InetSocketAddress(host, port), timeoutMs);
+            return true;
+        } catch (Exception ignored) {
+            return false;
+        }
     }
 
     private void runSsdpSearch(
@@ -243,7 +328,7 @@ public final class DlnaDiscovery {
         }
     }
 
-    private void runSubnet9197Scan(
+    private void runSubnetDualPortScan(
             Set<String> seenKeys,
             DiscoveryListener listener,
             ExecutorService parentPool) {
@@ -254,40 +339,64 @@ public final class DlnaDiscovery {
         }
 
         ExecutorService tcpPool = Executors.newFixedThreadPool(32, r -> {
-            Thread t = new Thread(r, "LanTvCast-Tcp9197");
+            Thread t = new Thread(r, "LanTvCast-TcpDualScan");
             t.setDaemon(true);
             return t;
         });
 
-        CountDownLatch latch = new CountDownLatch(254);
+        int[] ports = new int[]{PORT_ORSAY, PORT_TIZEN};
+        CountDownLatch tcpLatch = new CountDownLatch(254 * ports.length);
+        List<java.util.concurrent.Future<?>> probeFutures =
+                java.util.Collections.synchronizedList(new ArrayList<>());
+
         for (int host = 1; host <= 254; host++) {
             final String candidateIp = prefix + "." + host;
-            tcpPool.execute(() -> {
-                try {
-                    if (!scanning.get() || candidateIp.equals(ownIp)) {
-                        return;
-                    }
-                    try (Socket s = new Socket()) {
-                        s.connect(new InetSocketAddress(candidateIp, 9197), TCP_SCAN_TIMEOUT_MS);
-                        String dmrUrl = "http://" + candidateIp + ":9197/dmr";
-                        if (!parentPool.isShutdown()) {
-                            parentPool.execute(() -> {
-                                DlnaDevice dev = fetchAndParseDevice(dmrUrl);
-                                if (dev != null) {
-                                    emitDevice(dev, seenKeys, listener);
+            for (final int port : ports) {
+                tcpPool.execute(() -> {
+                    try {
+                        if (!scanning.get() || candidateIp.equals(ownIp)) {
+                            return;
+                        }
+                        if (isPortReachable(candidateIp, port, TCP_SCAN_TIMEOUT_MS)
+                                && !parentPool.isShutdown()) {
+                            java.util.concurrent.Future<?> f = parentPool.submit(() -> {
+                                if (!scanning.get()) {
+                                    return;
+                                }
+                                if (port == PORT_ORSAY) {
+                                    probeOrsayHost(candidateIp, seenKeys, listener, true);
+                                } else {
+                                    String dmrUrl = "http://" + candidateIp + ":" + PORT_TIZEN + "/dmr";
+                                    DlnaDevice dev = fetchAndParseDevice(dmrUrl);
+                                    if (dev != null) {
+                                        emitDevice(dev, seenKeys, listener);
+                                    }
                                 }
                             });
+                            probeFutures.add(f);
                         }
-                    } catch (Exception ignored) {
+                    } finally {
+                        tcpLatch.countDown();
                     }
-                } finally {
-                    latch.countDown();
-                }
-            });
+                });
+            }
         }
 
         try {
-            latch.await(5, TimeUnit.SECONDS);
+            tcpLatch.await(8, TimeUnit.SECONDS);
+            long probeDeadline = System.currentTimeMillis() + 3000L;
+            synchronized (probeFutures) {
+                for (java.util.concurrent.Future<?> f : probeFutures) {
+                    long remaining = probeDeadline - System.currentTimeMillis();
+                    if (remaining <= 0L || !scanning.get()) {
+                        break;
+                    }
+                    try {
+                        f.get(remaining, TimeUnit.MILLISECONDS);
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
         } catch (InterruptedException ignored) {
             Thread.currentThread().interrupt();
         } finally {
@@ -370,13 +479,16 @@ public final class DlnaDiscovery {
                 }
             } else if (event == XmlPullParser.END_TAG) {
                 if ("service".equalsIgnoreCase(parser.getName()) && inService) {
-                    if (!currentControlUrl.isEmpty()) {
-                        String resolved = baseUri.resolve(currentControlUrl).toString();
-                        String lowerType = currentServiceType.toLowerCase(Locale.US);
-                        if (lowerType.contains("avtransport")) {
-                            avTransportControlUrl = resolved;
-                        } else if (lowerType.contains("renderingcontrol")) {
-                            renderingControlUrl = resolved;
+                    if (!currentControlUrl.isEmpty() && !currentServiceType.isEmpty()) {
+                        try {
+                            String resolved = baseUri.resolve(currentControlUrl.trim()).toString();
+                            String lowerType = currentServiceType.toLowerCase(Locale.US);
+                            if (lowerType.contains("avtransport") && !resolved.isEmpty()) {
+                                avTransportControlUrl = resolved;
+                            } else if (lowerType.contains("renderingcontrol") && !resolved.isEmpty()) {
+                                renderingControlUrl = resolved;
+                            }
+                        } catch (Exception ignored) {
                         }
                     }
                     inService = false;
@@ -385,7 +497,7 @@ public final class DlnaDiscovery {
             event = parser.next();
         }
 
-        if (avTransportControlUrl.isEmpty()) {
+        if (avTransportControlUrl.trim().isEmpty()) {
             return null;
         }
         int port = baseUrl.getPort() > 0 ? baseUrl.getPort() : 80;

@@ -25,10 +25,16 @@ public final class SoapClient {
 
     public static final class SoapHttpException extends IOException {
         public final int statusCode;
+        public final boolean soapFault;
 
         public SoapHttpException(int statusCode, String message) {
+            this(statusCode, message, false);
+        }
+
+        public SoapHttpException(int statusCode, String message, boolean soapFault) {
             super(message);
             this.statusCode = statusCode;
+            this.soapFault = soapFault;
         }
     }
 
@@ -98,8 +104,8 @@ public final class SoapClient {
                 + "<InstanceID>0</InstanceID>"
                 + "</u:GetPositionInfo>";
         String xml = postSoap(controlUrl, SERVICE_AV_TRANSPORT, "GetPositionInfo", body);
-        long relMs = parseDurationToMs(extractTagValue(xml, "RelTime"));
-        long durMs = parseDurationToMs(extractTagValue(xml, "TrackDuration"));
+        long relMs = parseTimeToMs(extractTagValue(xml, "RelTime"));
+        long durMs = parseTimeToMs(extractTagValue(xml, "TrackDuration"));
         return new PositionInfo(relMs, durMs);
     }
 
@@ -192,8 +198,9 @@ public final class SoapClient {
             int code = conn.getResponseCode();
             InputStream stream = code >= 400 ? conn.getErrorStream() : conn.getInputStream();
             String resp = readFully(stream);
-            if (code >= 400) {
-                throw new SoapHttpException(code, action + " failed with HTTP " + code);
+            boolean fault = containsSoapFault(resp);
+            if (code >= 400 || fault) {
+                throw new SoapHttpException(code, action + " failed with HTTP " + code, fault);
             }
             return resp;
         } finally {
@@ -201,6 +208,14 @@ public final class SoapClient {
                 conn.disconnect();
             }
         }
+    }
+
+    private static boolean containsSoapFault(String xml) {
+        if (xml == null || xml.isEmpty()) {
+            return false;
+        }
+        String lower = xml.toLowerCase(java.util.Locale.US);
+        return lower.contains(":fault") || lower.contains("<fault") || lower.contains("<upnperror");
     }
 
     private static String readFully(InputStream is) throws IOException {
@@ -265,31 +280,50 @@ public final class SoapClient {
     }
 
     public static long parseDurationToMs(String hhmmss) {
-        if (hhmmss == null || hhmmss.isEmpty() || "NOT_IMPLEMENTED".equalsIgnoreCase(hhmmss)) {
+        return parseTimeToMs(hhmmss);
+    }
+
+    public static long parseTimeToMs(String hhmmss) {
+        if (hhmmss == null) {
             return 0L;
         }
-        String[] parts = hhmmss.trim().split(":");
+        String trimmed = hhmmss.trim();
+        if (trimmed.isEmpty() || "NOT_IMPLEMENTED".equalsIgnoreCase(trimmed)) {
+            return 0L;
+        }
+        String[] parts = trimmed.split(":");
         if (parts.length != 3) {
             return 0L;
         }
         try {
-            long hours = Long.parseLong(parts[0]);
-            long minutes = Long.parseLong(parts[1]);
-            String secPart = parts[2];
+            long hours = Long.parseLong(parts[0].trim());
+            long minutes = Long.parseLong(parts[1].trim());
+            String secPart = parts[2].trim();
             int dot = secPart.indexOf('.');
             long seconds;
             long millis = 0L;
             if (dot >= 0) {
-                seconds = Long.parseLong(secPart.substring(0, dot));
-                String frac = secPart.substring(dot + 1);
-                if (frac.length() > 3) frac = frac.substring(0, 3);
-                while (frac.length() < 3) frac += "0";
-                millis = Long.parseLong(frac);
+                String wholeSec = secPart.substring(0, dot).trim();
+                seconds = wholeSec.isEmpty() ? 0L : Long.parseLong(wholeSec);
+                String frac = secPart.substring(dot + 1).trim();
+                if (!frac.isEmpty()) {
+                    if (frac.length() > 3) {
+                        frac = frac.substring(0, 3);
+                    }
+                    StringBuilder fracPad = new StringBuilder(frac);
+                    while (fracPad.length() < 3) {
+                        fracPad.append('0');
+                    }
+                    millis = Long.parseLong(fracPad.toString());
+                }
             } else {
                 seconds = Long.parseLong(secPart);
             }
+            if (hours < 0L || minutes < 0L || seconds < 0L || millis < 0L) {
+                return 0L;
+            }
             return ((hours * 3600L) + (minutes * 60L) + seconds) * 1000L + millis;
-        } catch (NumberFormatException ex) {
+        } catch (Exception ex) {
             return 0L;
         }
     }

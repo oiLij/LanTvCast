@@ -21,4 +21,13 @@ public interface CastEngine {
     boolean isActive();
 
     void setListener(PlaybackStateListener listener);
+
+    default void selectAudioTrack(int trackIndex) {
+    }
+
+    default void setPlaybackSpeed(float speed) {
+    }
+
+    default void setFillScreen(boolean fill) {
+    }
 }

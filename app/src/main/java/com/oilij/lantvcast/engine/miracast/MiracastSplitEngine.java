@@ -144,6 +144,11 @@ public final class MiracastSplitEngine implements CastEngine {
                     item.getVideoUri(),
                     new CastPresentation.PresentationCallback() {
                         @Override
+                        public void onPrepared() {
+                            mainHandler.post(() -> publishState());
+                        }
+
+                        @Override
                         public void onPlaybackError(String message) {
                             mainHandler.post(() -> {
                                 emitError(message);
@@ -211,6 +216,36 @@ public final class MiracastSplitEngine implements CastEngine {
     }
 
     @Override
+    public void selectAudioTrack(int trackIndex) {
+        mainHandler.post(() -> {
+            if (active && presentation != null) {
+                presentation.selectAudioTrack(trackIndex);
+                publishState();
+            }
+        });
+    }
+
+    @Override
+    public void setPlaybackSpeed(float speed) {
+        mainHandler.post(() -> {
+            if (active && presentation != null) {
+                presentation.setPlaybackSpeed(speed);
+                publishState();
+            }
+        });
+    }
+
+    @Override
+    public void setFillScreen(boolean fill) {
+        mainHandler.post(() -> {
+            if (active && presentation != null) {
+                presentation.setFillScreen(fill);
+                publishState();
+            }
+        });
+    }
+
+    @Override
     public void stop() {
         mainHandler.post(() -> {
             active = false;
@@ -270,7 +305,18 @@ public final class MiracastSplitEngine implements CastEngine {
         PlaybackStateListener l = this.listener;
         if (l != null) {
             l.onPlaybackStateChanged(new PlaybackState(
-                    true, playing, pos, dur, volPct, status, activeDisplayName, CastMode.MIRACAST_SPLIT));
+                    true,
+                    playing,
+                    pos,
+                    dur,
+                    volPct,
+                    status,
+                    activeDisplayName,
+                    CastMode.MIRACAST_SPLIT,
+                    presentation.getAudioTracks(),
+                    presentation.getSelectedAudioTrackIndex(),
+                    presentation.getPlaybackSpeed(),
+                    presentation.isFillScreen()));
         }
     }
 

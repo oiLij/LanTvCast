@@ -17,6 +17,7 @@ public final class WebReceiverState {
     private long positionMs = 0L;
     private long durationMs = 0L;
     private int volumePercent = 100;
+    private float playbackSpeed = 1.0f;
     private long lastHeartbeatMs = 0L;
     private String lastError = "";
 
@@ -27,6 +28,7 @@ public final class WebReceiverState {
         this.playing = false;
         this.positionMs = 0L;
         this.durationMs = 0L;
+        this.playbackSpeed = 1.0f;
         this.lastError = "";
         enqueueCommandLocked("reload", 0.0);
     }
@@ -38,6 +40,7 @@ public final class WebReceiverState {
         this.playing = false;
         this.positionMs = 0L;
         this.durationMs = 0L;
+        this.playbackSpeed = 1.0f;
         enqueueCommandLocked("stop", 0.0);
     }
 
@@ -103,6 +106,12 @@ public final class WebReceiverState {
                     }
                 }
             }
+            if (obj.has("playbackRate") && !obj.isNull("playbackRate")) {
+                double rate = obj.optDouble("playbackRate", 1.0);
+                if (!Double.isNaN(rate) && rate >= 0.25 && rate <= 4.0) {
+                    this.playbackSpeed = (float) rate;
+                }
+            }
             if (obj.has("error") && !obj.isNull("error")) {
                 this.lastError = obj.optString("error", "");
             } else {
@@ -121,6 +130,7 @@ public final class WebReceiverState {
                 positionMs,
                 durationMs,
                 volumePercent,
+                playbackSpeed,
                 lastError,
                 title,
                 streamUrl
@@ -133,6 +143,7 @@ public final class WebReceiverState {
         public final long positionMs;
         public final long durationMs;
         public final int volumePercent;
+        public final float playbackSpeed;
         public final String lastError;
         public final String title;
         public final String streamUrl;
@@ -143,6 +154,7 @@ public final class WebReceiverState {
                 long positionMs,
                 long durationMs,
                 int volumePercent,
+                float playbackSpeed,
                 String lastError,
                 String title,
                 String streamUrl) {
@@ -151,6 +163,7 @@ public final class WebReceiverState {
             this.positionMs = positionMs;
             this.durationMs = durationMs;
             this.volumePercent = volumePercent;
+            this.playbackSpeed = playbackSpeed;
             this.lastError = lastError;
             this.title = title;
             this.streamUrl = streamUrl;

@@ -379,6 +379,24 @@ public final class CastService extends Service implements PlaybackStateListener 
         }
     }
 
+    public void selectAudioTrack(int trackIndex) {
+        if (activeEngine != null && activeEngine.isActive()) {
+            activeEngine.selectAudioTrack(trackIndex);
+        }
+    }
+
+    public void setPlaybackSpeed(float speed) {
+        if (activeEngine != null && activeEngine.isActive()) {
+            activeEngine.setPlaybackSpeed(speed);
+        }
+    }
+
+    public void setFillScreen(boolean fill) {
+        if (activeEngine != null && activeEngine.isActive()) {
+            activeEngine.setFillScreen(fill);
+        }
+    }
+
     public void stopCast() {
         stopActiveEngineOnly();
         releaseLocks();
@@ -498,7 +516,7 @@ public final class CastService extends Service implements PlaybackStateListener 
 
         mediaSession.setPlaybackState(new PlaybackStateCompat.Builder()
                 .setActions(actions)
-                .setState(pbState, state.getPositionMs(), state.isPlaying() ? 1.0f : 0.0f)
+                .setState(pbState, state.getPositionMs(), state.isPlaying() ? state.getPlaybackSpeed() : 0.0f)
                 .build());
     }
 

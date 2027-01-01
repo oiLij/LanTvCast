@@ -8,6 +8,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.ServiceConnection;
 import android.content.pm.PackageManager;
+import android.content.res.Configuration;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
@@ -30,16 +31,20 @@ import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.content.ContextCompat;
 import androidx.core.content.IntentCompat;
+import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsControllerCompat;
 
 import com.google.android.material.button.MaterialButton;
 import com.google.android.material.card.MaterialCardView;
 import com.google.android.material.chip.Chip;
 import com.google.android.material.color.MaterialColors;
+import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 import com.google.android.material.progressindicator.LinearProgressIndicator;
 import com.google.android.material.textfield.TextInputEditText;
 import com.oilij.lantvcast.R;
 import com.oilij.lantvcast.engine.dlna.DlnaDiscovery;
 import com.oilij.lantvcast.engine.miracast.MiracastSplitEngine;
+import com.oilij.lantvcast.model.AudioTrackOption;
 import com.oilij.lantvcast.model.CastMode;
 import com.oilij.lantvcast.model.DlnaDevice;
 import com.oilij.lantvcast.model.MediaItem;
@@ -57,6 +62,8 @@ import java.util.Locale;
 public final class MainActivity extends AppCompatActivity implements CastService.ServiceStateObserver {
 
     private static final long SEEK_STEP_MS = 15000L;
+    private static final float[] SPEED_OPTIONS = {0.75f, 1.0f, 1.25f, 1.5f, 2.0f};
+    private static final String[] SPEED_LABELS = {"0.75x", "1.0x", "1.25x", "1.5x", "2.0x"};
 
     private CastPrefs prefs;
     private CastService castService;
@@ -71,6 +78,7 @@ public final class MainActivity extends AppCompatActivity implements CastService
     private boolean isUserSeeking = false;
     private boolean isUserAdjustingVolume = false;
     private long latestDurationMs = 0L;
+    private PlaybackState latestPlaybackState = PlaybackState.idle(CastMode.DLNA_PUSH);
 
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
     private final Runnable statsTicker = new Runnable() {
@@ -137,6 +145,11 @@ public final class MainActivity extends AppCompatActivity implements CastService
     private MaterialButton btnStop;
     private SeekBar seekBarVolume;
     private TextView tvVolumePercent;
+    private View layoutExtraControls;
+    private MaterialButton btnSpeed;
+    private MaterialButton btnAudioTrack;
+    private MaterialButton btnAspectRatio;
+    private TextView tvDlnaRemoteHint;
 
     private final ActivityResultLauncher<String[]> openVideoLauncher =
             registerForActivityResult(new ActivityResultContracts.OpenDocument(), uri -> {
@@ -189,6 +202,7 @@ public final class MainActivity extends AppCompatActivity implements CastService
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_main);
+        configureSystemBarIcons();
 
         prefs = new CastPrefs(this);
         selectedMode = prefs.getLastWorkingMode();
@@ -205,6 +219,17 @@ public final class MainActivity extends AppCompatActivity implements CastService
         requestPostNotificationsIfNeeded();
         handleIncomingIntent(getIntent());
         bindCastService();
+    }
+
+    private void configureSystemBarIcons() {
+        WindowInsetsControllerCompat insetsController =
+                WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
+        if (insetsController != null) {
+            boolean isNight = (getResources().getConfiguration().uiMode
+                    & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+            insetsController.setAppearanceLightStatusBars(!isNight);
+            insetsController.setAppearanceLightNavigationBars(!isNight);
+        }
     }
 
     @Override
@@ -289,6 +314,11 @@ public final class MainActivity extends AppCompatActivity implements CastService
         btnStop = findViewById(R.id.btnStop);
         seekBarVolume = findViewById(R.id.seekBarVolume);
         tvVolumePercent = findViewById(R.id.tvVolumePercent);
+        layoutExtraControls = findViewById(R.id.layoutExtraControls);
+        btnSpeed = findViewById(R.id.btnSpeed);
+        btnAudioTrack = findViewById(R.id.btnAudioTrack);
+        btnAspectRatio = findViewById(R.id.btnAspectRatio);
+        tvDlnaRemoteHint = findViewById(R.id.tvDlnaRemoteHint);
     }
 
     private void wireListeners() {
@@ -334,6 +364,14 @@ public final class MainActivity extends AppCompatActivity implements CastService
         });
         btnStop.setOnClickListener(v -> {
             if (castService != null) castService.stopCast();
+        });
+
+        btnSpeed.setOnClickListener(v -> showSpeedDialog());
+        btnAudioTrack.setOnClickListener(v -> showAudioTrackDialog());
+        btnAspectRatio.setOnClickListener(v -> {
+            if (castService != null && latestPlaybackState.isActive()) {
+                castService.setFillScreen(!latestPlaybackState.isFillScreen());
+            }
         });
 
         seekBarPosition.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
@@ -472,6 +510,7 @@ public final class MainActivity extends AppCompatActivity implements CastService
         if (castService != null) {
             castService.setSelectedMode(mode);
         }
+        updateExtraControls(latestPlaybackState);
         refreshNetworkAndServerStatus();
         refreshMiracastUi();
     }
@@ -764,32 +803,34 @@ public final class MainActivity extends AppCompatActivity implements CastService
 
     @Override
     public void onPlaybackStateUpdated(PlaybackState state) {
-        latestDurationMs = state.getDurationMs();
+        latestPlaybackState = state != null ? state : PlaybackState.idle(selectedMode);
+        latestDurationMs = latestPlaybackState.getDurationMs();
 
-        if (state.isActive()) {
+        if (latestPlaybackState.isActive()) {
             String title = pendingMediaItem != null
                     ? pendingMediaItem.getDisplayName()
                     : getString(R.string.app_name);
-            tvNowPlayingTitle.setText(title + " · " + state.getStatusText());
-            chipActiveTarget.setText(state.getTargetName().isEmpty()
-                    ? state.getMode().name()
-                    : state.getTargetName());
+            tvNowPlayingTitle.setText(title + " · " + latestPlaybackState.getStatusText());
+            chipActiveTarget.setText(latestPlaybackState.getTargetName().isEmpty()
+                    ? latestPlaybackState.getMode().name()
+                    : latestPlaybackState.getTargetName());
             chipActiveTarget.setVisibility(View.VISIBLE);
         } else {
-            tvNowPlayingTitle.setText(state.getStatusText().isEmpty() || "Idle".equals(state.getStatusText())
+            tvNowPlayingTitle.setText(latestPlaybackState.getStatusText().isEmpty()
+                    || "Idle".equals(latestPlaybackState.getStatusText())
                     ? getString(R.string.idle_status)
-                    : state.getStatusText());
+                    : latestPlaybackState.getStatusText());
             chipActiveTarget.setVisibility(View.GONE);
         }
 
-        btnPlayPause.setIconResource(state.isPlaying() ? R.drawable.ic_pause : R.drawable.ic_play);
+        btnPlayPause.setIconResource(latestPlaybackState.isPlaying() ? R.drawable.ic_pause : R.drawable.ic_play);
 
         if (!isUserSeeking) {
-            tvElapsed.setText(MediaUriHelper.formatDuration(state.getPositionMs()));
-            tvDuration.setText(MediaUriHelper.formatDuration(state.getDurationMs()));
-            if (state.getDurationMs() > 0L) {
+            tvElapsed.setText(MediaUriHelper.formatDuration(latestPlaybackState.getPositionMs()));
+            tvDuration.setText(MediaUriHelper.formatDuration(latestPlaybackState.getDurationMs()));
+            if (latestPlaybackState.getDurationMs() > 0L) {
                 int progress = (int) Math.min(1000L,
-                        Math.round((state.getPositionMs() * 1000.0) / state.getDurationMs()));
+                        Math.round((latestPlaybackState.getPositionMs() * 1000.0) / latestPlaybackState.getDurationMs()));
                 seekBarPosition.setProgress(progress);
             } else {
                 seekBarPosition.setProgress(0);
@@ -797,7 +838,7 @@ public final class MainActivity extends AppCompatActivity implements CastService
         }
 
         if (!isUserAdjustingVolume) {
-            int vol = state.getVolumePercent();
+            int vol = latestPlaybackState.getVolumePercent();
             if (vol < 0) {
                 seekBarVolume.setEnabled(false);
                 tvVolumePercent.setText(R.string.volume_unsupported);
@@ -807,6 +848,108 @@ public final class MainActivity extends AppCompatActivity implements CastService
                 tvVolumePercent.setText(vol + "%");
             }
         }
+
+        updateExtraControls(latestPlaybackState);
+    }
+
+    private void updateExtraControls(PlaybackState state) {
+        if (layoutExtraControls == null) {
+            return;
+        }
+        CastMode effectiveMode = state.isActive() ? state.getMode() : selectedMode;
+        boolean showSpeed = (effectiveMode == CastMode.WEB_RECEIVER || effectiveMode == CastMode.MIRACAST_SPLIT);
+        List<AudioTrackOption> tracks = state.getAudioTracks();
+        boolean showAudio = (effectiveMode == CastMode.MIRACAST_SPLIT && tracks != null && !tracks.isEmpty());
+        boolean showAspect = (effectiveMode == CastMode.MIRACAST_SPLIT);
+
+        btnSpeed.setVisibility(showSpeed ? View.VISIBLE : View.GONE);
+        btnSpeed.setEnabled(state.isActive());
+        btnSpeed.setText(formatSpeed(state.getPlaybackSpeed()));
+
+        btnAudioTrack.setVisibility(showAudio ? View.VISIBLE : View.GONE);
+        btnAudioTrack.setEnabled(state.isActive());
+        if (showAudio) {
+            String trackLabel = tracks.get(0).getLabel();
+            int selIdx = state.getSelectedAudioTrackIndex();
+            for (AudioTrackOption opt : tracks) {
+                if (opt.getTrackIndex() == selIdx) {
+                    trackLabel = opt.getLabel();
+                    break;
+                }
+            }
+            btnAudioTrack.setText("Audio: " + trackLabel);
+        }
+
+        btnAspectRatio.setVisibility(showAspect ? View.VISIBLE : View.GONE);
+        btnAspectRatio.setEnabled(state.isActive());
+        btnAspectRatio.setText(state.isFillScreen() ? R.string.aspect_fill : R.string.aspect_fit);
+
+        layoutExtraControls.setVisibility((showSpeed || showAudio || showAspect) ? View.VISIBLE : View.GONE);
+
+        boolean showDlnaHint = state.isActive() && state.getMode() == CastMode.DLNA_PUSH;
+        tvDlnaRemoteHint.setVisibility(showDlnaHint ? View.VISIBLE : View.GONE);
+    }
+
+    private void showSpeedDialog() {
+        if (castService == null || !latestPlaybackState.isActive()) {
+            return;
+        }
+        float current = latestPlaybackState.getPlaybackSpeed();
+        int checked = 1;
+        for (int i = 0; i < SPEED_OPTIONS.length; i++) {
+            if (Math.abs(SPEED_OPTIONS[i] - current) < 0.05f) {
+                checked = i;
+                break;
+            }
+        }
+        new MaterialAlertDialogBuilder(this)
+                .setTitle(R.string.speed_dialog_title)
+                .setSingleChoiceItems(SPEED_LABELS, checked, (dialog, which) -> {
+                    if (which >= 0 && which < SPEED_OPTIONS.length && castService != null) {
+                        castService.setPlaybackSpeed(SPEED_OPTIONS[which]);
+                    }
+                    dialog.dismiss();
+                })
+                .setNegativeButton(android.R.string.cancel, null)
+                .show();
+    }
+
+    private void showAudioTrackDialog() {
+        if (castService == null || !latestPlaybackState.isActive()) {
+            return;
+        }
+        List<AudioTrackOption> tracks = latestPlaybackState.getAudioTracks();
+        if (tracks.isEmpty()) {
+            return;
+        }
+        String[] labels = new String[tracks.size()];
+        int checked = 0;
+        int selIdx = latestPlaybackState.getSelectedAudioTrackIndex();
+        for (int i = 0; i < tracks.size(); i++) {
+            AudioTrackOption opt = tracks.get(i);
+            labels[i] = opt.getLabel();
+            if (opt.getTrackIndex() == selIdx) {
+                checked = i;
+            }
+        }
+        new MaterialAlertDialogBuilder(this)
+                .setTitle(R.string.audio_track_dialog_title)
+                .setSingleChoiceItems(labels, checked, (dialog, which) -> {
+                    if (which >= 0 && which < tracks.size() && castService != null) {
+                        castService.selectAudioTrack(tracks.get(which).getTrackIndex());
+                    }
+                    dialog.dismiss();
+                })
+                .setNegativeButton(android.R.string.cancel, null)
+                .show();
+    }
+
+    private static String formatSpeed(float speed) {
+        if (Math.abs(speed - 0.75f) < 0.05f) return "0.75x";
+        if (Math.abs(speed - 1.25f) < 0.05f) return "1.25x";
+        if (Math.abs(speed - 1.5f) < 0.05f) return "1.5x";
+        if (Math.abs(speed - 2.0f) < 0.05f) return "2.0x";
+        return String.format(Locale.US, "%.1fx", speed);
     }
 
     @Override

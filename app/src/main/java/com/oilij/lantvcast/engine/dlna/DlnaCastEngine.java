@@ -77,7 +77,7 @@ public final class DlnaCastEngine implements CastEngine {
                 try {
                     SoapClient.setAVTransportURI(avUrl, streamUrl, item, true);
                 } catch (SoapClient.SoapHttpException ex) {
-                    if (ex.statusCode == 500) {
+                    if (ex.statusCode == 500 || ex.soapFault) {
                         SoapClient.setAVTransportURI(avUrl, streamUrl, item, false);
                     } else {
                         throw ex;

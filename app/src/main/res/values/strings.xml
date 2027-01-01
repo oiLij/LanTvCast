@@ -19,15 +19,15 @@
     <string name="mode_section_title">Cast Mode</string>
     <string name="mode_dlna_title">Direct TV Push</string>
     <string name="mode_dlna_sub">Primary · Hotspot</string>
-    <string name="mode_web_title">TV Browser (/tv)</string>
-    <string name="mode_web_sub">Backup · Hotspot</string>
+    <string name="mode_web_title">TV Browser</string>
+    <string name="mode_web_sub">/tv · Hotspot</string>
     <string name="mode_miracast_title">Miracast Split</string>
     <string name="mode_miracast_sub">No Hotspot</string>
 
     <!-- Mode 1 target -->
     <string name="dlna_target_title">Samsung / DLNA TV</string>
     <string name="scan_tvs">Scan TVs</string>
-    <string name="manual_ip_hint">TV IP (e.g. 192.168.43.100)</string>
+    <string name="manual_ip_hint">TV IP (e.g. 192.168.x.x)</string>
     <string name="connect_ip">Connect</string>
     <string name="dlna_no_devices">Tap Scan TVs or enter your TV IP to connect.</string>
     <string name="dlna_scanning">Scanning hotspot subnet and SSDP…</string>
@@ -44,8 +44,8 @@
     <!-- Mode 3 target -->
     <string name="miracast_target_title">Secondary Display (Miracast)</string>
     <string name="miracast_no_display">No Wireless Display Detected</string>
-    <string name="wireless_display_settings">Wireless Display Settings</string>
-    <string name="grant_overlay_permission">Grant Overlay Permission</string>
+    <string name="wireless_display_settings">Cast Settings</string>
+    <string name="grant_overlay_permission">Overlay Access</string>
     <string name="play_on_tv_display">Play on TV Display</string>
 
     <!-- Remote control card -->
@@ -58,6 +58,12 @@
     <string name="stop_cast">Stop</string>
     <string name="volume_label">Volume</string>
     <string name="volume_unsupported">TV vol: --</string>
+    <string name="speed_default">1.0x</string>
+    <string name="speed_dialog_title">Playback Speed</string>
+    <string name="audio_track_dialog_title">Audio Track</string>
+    <string name="aspect_fit">Fit</string>
+    <string name="aspect_fill">Fill</string>
+    <string name="dlna_remote_helper">Audio Track &amp; Picture Size: press TOOLS / Settings on TV remote</string>
 
     <!-- Notifications & status -->
     <string name="notif_channel_name">Cast Playback</string>

@@ -60,7 +60,7 @@ public final class DlnaDevice {
     }
 
     public String getDedupeKey() {
-        return ip + ":" + avTransportControlUrl;
+        return ip + "|" + avTransportControlUrl;
     }
 
     @Override

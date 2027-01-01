@@ -1,5 +1,9 @@
 package com.oilij.lantvcast.model;
 
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+
 public final class PlaybackState {
 
     private final boolean active;
@@ -10,6 +14,10 @@ public final class PlaybackState {
     private final String statusText;
     private final String targetName;
     private final CastMode mode;
+    private final List<AudioTrackOption> audioTracks;
+    private final int selectedAudioTrackIndex;
+    private final float playbackSpeed;
+    private final boolean fillScreen;
 
     public PlaybackState(
             boolean active,
@@ -20,6 +28,23 @@ public final class PlaybackState {
             String statusText,
             String targetName,
             CastMode mode) {
+        this(active, playing, positionMs, durationMs, volumePercent, statusText, targetName, mode,
+                Collections.emptyList(), -1, 1.0f, false);
+    }
+
+    public PlaybackState(
+            boolean active,
+            boolean playing,
+            long positionMs,
+            long durationMs,
+            int volumePercent,
+            String statusText,
+            String targetName,
+            CastMode mode,
+            List<AudioTrackOption> audioTracks,
+            int selectedAudioTrackIndex,
+            float playbackSpeed,
+            boolean fillScreen) {
         this.active = active;
         this.playing = playing;
         this.positionMs = Math.max(0L, positionMs);
@@ -28,10 +53,20 @@ public final class PlaybackState {
         this.statusText = statusText != null ? statusText : "";
         this.targetName = targetName != null ? targetName : "";
         this.mode = mode != null ? mode : CastMode.DLNA_PUSH;
+        if (audioTracks == null || audioTracks.isEmpty()) {
+            this.audioTracks = Collections.emptyList();
+        } else {
+            this.audioTracks = Collections.unmodifiableList(new ArrayList<>(audioTracks));
+        }
+        this.selectedAudioTrackIndex = selectedAudioTrackIndex;
+        this.playbackSpeed = (Float.isNaN(playbackSpeed) || playbackSpeed <= 0f) ? 1.0f : playbackSpeed;
+        this.fillScreen = fillScreen;
     }
 
     public static PlaybackState idle(CastMode mode) {
-        return new PlaybackState(false, false, 0L, 0L, 50, "Idle", "", mode);
+        return new PlaybackState(
+                false, false, 0L, 0L, 50, "Idle", "", mode,
+                Collections.emptyList(), -1, 1.0f, false);
     }
 
     public boolean isActive() {
@@ -64,5 +99,21 @@ public final class PlaybackState {
 
     public CastMode getMode() {
         return mode;
+    }
+
+    public List<AudioTrackOption> getAudioTracks() {
+        return audioTracks;
+    }
+
+    public int getSelectedAudioTrackIndex() {
+        return selectedAudioTrackIndex;
+    }
+
+    public float getPlaybackSpeed() {
+        return playbackSpeed;
+    }
+
+    public boolean isFillScreen() {
+        return fillScreen;
     }
 }

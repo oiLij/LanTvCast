@@ -79,6 +79,14 @@ public final class WebCastEngine implements CastEngine {
     }
 
     @Override
+    public void setPlaybackSpeed(float speed) {
+        if (!active) return;
+        float clamped = Math.max(0.5f, Math.min(2.0f, speed));
+        receiverState.enqueueCommand("speed", clamped);
+        publishSnapshot();
+    }
+
+    @Override
     public void stop() {
         stopTicker();
         active = false;
@@ -134,7 +142,11 @@ public final class WebCastEngine implements CastEngine {
                     snap.volumePercent,
                     status,
                     target,
-                    CastMode.WEB_RECEIVER));
+                    CastMode.WEB_RECEIVER,
+                    java.util.Collections.emptyList(),
+                    -1,
+                    snap.playbackSpeed,
+                    false));
         }
     }
 }

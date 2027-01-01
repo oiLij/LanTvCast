@@ -82,49 +82,65 @@ public final class NetworkUtils {
         return name.startsWith("rmnet")
                 || name.startsWith("v4-rmnet")
                 || name.startsWith("ccmni")
+                || name.startsWith("clat")
                 || name.startsWith("pdp")
+                || name.startsWith("epdg")
+                || name.startsWith("iwlan")
                 || name.startsWith("tun")
                 || name.startsWith("tap")
+                || name.startsWith("ppp")
                 || name.startsWith("dummy")
                 || name.startsWith("lo");
     }
 
-    private static boolean isHotspotInterface(String name, String ip) {
+    private static boolean isExplicitHotspotInterface(String name) {
         return name.startsWith("ap")
                 || name.startsWith("swlan")
                 || name.startsWith("softap")
                 || name.equals("wlan1")
-                || ip.startsWith("192.168.43.");
+                || name.startsWith("rndis");
+    }
+
+    private static boolean isHotspotInterface(String name, String ip) {
+        return isExplicitHotspotInterface(name) || ip.startsWith("192.168.43.");
     }
 
     private static int scoreCandidate(String name, String ip) {
-        boolean hotspotIface = name.startsWith("ap")
-                || name.startsWith("swlan")
-                || name.startsWith("softap")
-                || name.equals("wlan1");
-        if (hotspotIface && ip.startsWith("192.168.43.")) {
-            return 100;
-        }
-        if (hotspotIface && ip.startsWith("192.168.")) {
+        // 1. Explicit hotspot / tethering interfaces
+        if (isExplicitHotspotInterface(name)) {
+            if (ip.startsWith("192.168.43.")) {
+                return 105;
+            }
+            if (ip.startsWith("192.168.")) {
+                return 102;
+            }
+            if (isPrivateRfc1918(ip)) {
+                return 100;
+            }
             return 95;
         }
-        if (hotspotIface) {
-            return 90;
-        }
-        if (ip.startsWith("192.168.43.")) {
-            return 85;
-        }
-        if (name.startsWith("wlan0") && ip.startsWith("192.168.")) {
+        // 2. Standard Wi-Fi
+        if (name.equals("wlan0") || name.startsWith("wlan0:")) {
+            if (ip.startsWith("192.168.")) {
+                return 85;
+            }
+            if (isPrivateRfc1918(ip)) {
+                return 80;
+            }
             return 75;
         }
         if (name.startsWith("wlan")) {
-            return 70;
+            return isPrivateRfc1918(ip) ? 70 : 65;
         }
-        if (ip.startsWith("192.168.")) {
-            return 60;
-        }
+        // 3. Other RFC1918 private addresses
         if (isPrivateRfc1918(ip)) {
-            return 40;
+            if (ip.startsWith("192.168.")) {
+                return 55;
+            }
+            if (ip.startsWith("10.")) {
+                return 50;
+            }
+            return 45;
         }
         return 10;
     }
