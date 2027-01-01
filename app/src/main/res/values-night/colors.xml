@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="md_theme_primary">#A8C7FA</color>
+    <color name="md_theme_onPrimary">#062E6F</color>
+    <color name="md_theme_primaryContainer">#0842A0</color>
+    <color name="md_theme_onPrimaryContainer">#D3E3FD</color>
+
+    <color name="md_theme_secondary">#7FCFFF</color>
+    <color name="md_theme_onSecondary">#003355</color>
+    <color name="md_theme_secondaryContainer">#004A77</color>
+    <color name="md_theme_onSecondaryContainer">#C2E7FF</color>
+
+    <color name="md_theme_background">#111318</color>
+    <color name="md_theme_onBackground">#E3E3E3</color>
+    <color name="md_theme_surface">#1A1D24</color>
+    <color name="md_theme_onSurface">#E3E3E3</color>
+    <color name="md_theme_surfaceVariant">#282C35</color>
+    <color name="md_theme_onSurfaceVariant">#C4C7C5</color>
+    <color name="md_theme_outline">#8E918F</color>
+    <color name="md_theme_outlineVariant">#444746</color>
+
+    <color name="md_theme_error">#F2B8B5</color>
+    <color name="md_theme_onError">#601410</color>
+    <color name="md_theme_errorContainer">#8C1D18</color>
+    <color name="md_theme_onErrorContainer">#F9DEDC</color>
+
+    <color name="status_connected">#80DA88</color>
+    <color name="status_connected_bg">#0F3D1E</color>
+</resources>

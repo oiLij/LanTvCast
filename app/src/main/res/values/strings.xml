@@ -1,0 +1,69 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">LanTvCast</string>
+
+    <!-- Top bar & banners -->
+    <string name="ip_not_found">No Hotspot IP</string>
+    <string name="battery_banner_title">Allow Unrestricted Battery</string>
+    <string name="battery_banner_body">Required on Vivo / Funtouch OS so hotspot casting continues when the phone is locked.</string>
+    <string name="battery_allow">Allow</string>
+    <string name="battery_dismiss">Dismiss</string>
+
+    <!-- Media card -->
+    <string name="media_section_title">Movie Source</string>
+    <string name="pick_video">Pick Video</string>
+    <string name="no_video_selected">No video selected</string>
+    <string name="no_video_hint">Tap Pick Video or share a movie to LanTvCast</string>
+
+    <!-- Mode selector -->
+    <string name="mode_section_title">Cast Mode</string>
+    <string name="mode_dlna_title">Direct TV Push</string>
+    <string name="mode_dlna_sub">Primary · Hotspot</string>
+    <string name="mode_web_title">TV Browser (/tv)</string>
+    <string name="mode_web_sub">Backup · Hotspot</string>
+    <string name="mode_miracast_title">Miracast Split</string>
+    <string name="mode_miracast_sub">No Hotspot</string>
+
+    <!-- Mode 1 target -->
+    <string name="dlna_target_title">Samsung / DLNA TV</string>
+    <string name="scan_tvs">Scan TVs</string>
+    <string name="manual_ip_hint">TV IP (e.g. 192.168.43.100)</string>
+    <string name="connect_ip">Connect</string>
+    <string name="dlna_no_devices">Tap Scan TVs or enter your TV IP to connect.</string>
+    <string name="dlna_scanning">Scanning hotspot subnet and SSDP…</string>
+    <string name="cast_to_tv">Cast to TV</string>
+
+    <!-- Mode 2 target -->
+    <string name="web_target_title">TV Browser Receiver</string>
+    <string name="copy_url">Copy URL</string>
+    <string name="web_waiting_client">Open in Samsung Internet</string>
+    <string name="web_client_connected">TV Connected</string>
+    <string name="start_web_receiver">Start Web Receiver</string>
+    <string name="url_copied">Receiver URL copied</string>
+
+    <!-- Mode 3 target -->
+    <string name="miracast_target_title">Secondary Display (Miracast)</string>
+    <string name="miracast_no_display">No Wireless Display Detected</string>
+    <string name="wireless_display_settings">Wireless Display Settings</string>
+    <string name="grant_overlay_permission">Grant Overlay Permission</string>
+    <string name="play_on_tv_display">Play on TV Display</string>
+
+    <!-- Remote control card -->
+    <string name="remote_section_title">Live Remote Control</string>
+    <string name="idle_status">Idle — pick a movie and start casting</string>
+    <string name="zero_time">00:00:00</string>
+    <string name="seek_back_15">-15s</string>
+    <string name="seek_fwd_15">+15s</string>
+    <string name="play_pause">Play or Pause</string>
+    <string name="stop_cast">Stop</string>
+    <string name="volume_label">Volume</string>
+    <string name="volume_unsupported">TV vol: --</string>
+
+    <!-- Notifications & status -->
+    <string name="notif_channel_name">Cast Playback</string>
+    <string name="notif_channel_desc">Background movie casting controls</string>
+    <string name="pick_video_first">Please pick a video first</string>
+    <string name="select_tv_first">Please scan or enter a TV IP first</string>
+    <string name="need_overlay_first">Overlay permission is required for background Miracast playback</string>
+    <string name="need_display_first">Connect a wireless display first in Settings</string>
+</resources>
