@@ -155,8 +155,12 @@ public final class MiracastSplitEngine implements CastEngine {
                         @Override
                         public void onPlaybackError(String message) {
                             mainHandler.post(() -> {
+                                active = false;
+                                activeDisplayId = Display.INVALID_DISPLAY;
+                                currentItem = null;
+                                mainHandler.removeCallbacks(tickRunnable);
+                                dismissPresentationOnMainThread();
                                 emitError(message);
-                                stop();
                             });
                         }
 

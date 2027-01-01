@@ -530,7 +530,8 @@ public final class CastPresentation extends Presentation implements SurfaceHolde
             mp.setOnErrorListener((player, what, extra) -> {
                 prepared = false;
                 if (callback != null) {
-                    callback.onPlaybackError("MediaPlayer error (" + what + "/" + extra + ")");
+                    callback.onPlaybackError(
+                            "Phone player could not decode this file (err " + what + "/" + extra + ")");
                 }
                 return true;
             });

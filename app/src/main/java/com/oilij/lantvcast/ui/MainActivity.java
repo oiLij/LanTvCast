@@ -18,8 +18,10 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.PowerManager;
+import android.os.SystemClock;
 import android.provider.Settings;
 import android.view.Display;
+import android.view.KeyEvent;
 import android.view.LayoutInflater;
 import android.view.MotionEvent;
 import android.view.View;
@@ -36,7 +38,10 @@ import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.content.ContextCompat;
 import androidx.core.content.IntentCompat;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 
 import com.google.android.material.button.MaterialButton;
@@ -97,6 +102,7 @@ public final class MainActivity extends AppCompatActivity implements CastService
 
     private boolean isUserSeeking = false;
     private boolean isUserAdjustingVolume = false;
+    private long lastHardwareVolumeKeyMs = 0L;
     private long latestDurationMs = 0L;
     private PlaybackState latestPlaybackState = PlaybackState.idle(CastMode.DLNA_PUSH);
 
@@ -114,7 +120,9 @@ public final class MainActivity extends AppCompatActivity implements CastService
         }
     };
 
-    // Top & Battery banner
+    // Root & Top Bar
+    private View scrollMainRoot;
+    private View layoutTopBar;
     private Chip chipHotspotIp;
     private MaterialCardView cardBatteryBanner;
     private MaterialButton btnDismissBattery;
@@ -283,6 +291,7 @@ public final class MainActivity extends AppCompatActivity implements CastService
         selectedMode = prefs.getLastWorkingMode();
 
         bindViews();
+        applyWindowInsets();
         wireListeners();
         selectMode(selectedMode);
         renderHistoryList(fallbackHistoryStore.getRecent(5));
@@ -335,6 +344,58 @@ public final class MainActivity extends AppCompatActivity implements CastService
     }
 
     @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) {
+            refreshNetworkAndServerStatus();
+            refreshMiracastUi();
+            maybeAutoDetectDlnaTv();
+        }
+    }
+
+    @Override
+    public boolean onKeyDown(int keyCode, KeyEvent event) {
+        if (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
+            if (castService != null
+                    && latestPlaybackState != null
+                    && latestPlaybackState.isActive()
+                    && (latestPlaybackState.getMode() == CastMode.DLNA_PUSH
+                    || latestPlaybackState.getMode() == CastMode.WEB_RECEIVER)
+                    && latestPlaybackState.getVolumePercent() >= 0) {
+                int currentVol = seekBarVolume != null && seekBarVolume.isEnabled()
+                        ? seekBarVolume.getProgress()
+                        : latestPlaybackState.getVolumePercent();
+                int delta = (keyCode == KeyEvent.KEYCODE_VOLUME_UP) ? 5 : -5;
+                int nextVol = Math.max(0, Math.min(100, currentVol + delta));
+                lastHardwareVolumeKeyMs = SystemClock.elapsedRealtime();
+                if (seekBarVolume != null) {
+                    seekBarVolume.setProgress(nextVol);
+                }
+                if (tvVolumePercent != null) {
+                    tvVolumePercent.setText(nextVol + "%");
+                }
+                latestPlaybackState = new PlaybackState(
+                        latestPlaybackState.isActive(),
+                        latestPlaybackState.isPlaying(),
+                        latestPlaybackState.getPositionMs(),
+                        latestPlaybackState.getDurationMs(),
+                        nextVol,
+                        latestPlaybackState.getStatusText(),
+                        latestPlaybackState.getTargetName(),
+                        latestPlaybackState.getMode(),
+                        latestPlaybackState.getAudioTracks(),
+                        latestPlaybackState.getSelectedAudioTrackIndex(),
+                        latestPlaybackState.getPlaybackSpeed(),
+                        latestPlaybackState.isFillScreen(),
+                        latestPlaybackState.isPendingResume());
+                castService.setVolume(nextVol);
+                return true;
+            }
+        }
+        return super.onKeyDown(keyCode, event);
+    }
+
+    @Override
     protected void onPause() {
         super.onPause();
         uiHandler.removeCallbacks(statsTicker);
@@ -356,6 +417,8 @@ public final class MainActivity extends AppCompatActivity implements CastService
     }
 
     private void bindViews() {
+        scrollMainRoot = findViewById(R.id.scrollMainRoot);
+        layoutTopBar = findViewById(R.id.layoutTopBar);
         chipHotspotIp = findViewById(R.id.chipHotspotIp);
         cardBatteryBanner = findViewById(R.id.cardBatteryBanner);
         btnDismissBattery = findViewById(R.id.btnDismissBattery);
@@ -424,6 +487,38 @@ public final class MainActivity extends AppCompatActivity implements CastService
         btnAudioTrack = findViewById(R.id.btnAudioTrack);
         btnAspectRatio = findViewById(R.id.btnAspectRatio);
         tvDlnaRemoteHint = findViewById(R.id.tvDlnaRemoteHint);
+    }
+
+    private void applyWindowInsets() {
+        if (scrollMainRoot == null || layoutTopBar == null) {
+            return;
+        }
+        final int scrollBaseLeft = scrollMainRoot.getPaddingLeft();
+        final int scrollBaseTop = scrollMainRoot.getPaddingTop();
+        final int scrollBaseRight = scrollMainRoot.getPaddingRight();
+        final int scrollBaseBottom = scrollMainRoot.getPaddingBottom();
+
+        final int topBaseLeft = layoutTopBar.getPaddingLeft();
+        final int topBaseTop = layoutTopBar.getPaddingTop();
+        final int topBaseRight = layoutTopBar.getPaddingRight();
+        final int topBaseBottom = layoutTopBar.getPaddingBottom();
+
+        ViewCompat.setOnApplyWindowInsetsListener(scrollMainRoot, (v, windowInsets) -> {
+            Insets insets = windowInsets.getInsets(
+                    WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout());
+            layoutTopBar.setPadding(
+                    topBaseLeft,
+                    topBaseTop + insets.top,
+                    topBaseRight,
+                    topBaseBottom);
+            v.setPadding(
+                    scrollBaseLeft + insets.left,
+                    scrollBaseTop,
+                    scrollBaseRight + insets.right,
+                    scrollBaseBottom + insets.bottom);
+            return WindowInsetsCompat.CONSUMED;
+        });
+        ViewCompat.requestApplyInsets(scrollMainRoot);
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -991,6 +1086,9 @@ public final class MainActivity extends AppCompatActivity implements CastService
         if (autoScanTriggered || castService.getDlnaDiscovery().isScanning()) {
             return;
         }
+        if (NetworkUtils.getBestLocalIp() == null) {
+            return;
+        }
         autoScanTriggered = true;
         startDlnaScan();
     }
@@ -1003,7 +1101,7 @@ public final class MainActivity extends AppCompatActivity implements CastService
                 ? etManualIp.getText().toString().trim()
                 : prefs.getLastTvIp();
 
-        castService.getDlnaDiscovery().startScan(manualOrSaved, new DlnaDiscovery.DiscoveryListener() {
+        castService.startDlnaScan(manualOrSaved, new DlnaDiscovery.DiscoveryListener() {
             @Override
             public void onDeviceFound(DlnaDevice device) {
                 runOnUiThread(() -> addOrUpdateDevice(device));
@@ -1219,7 +1317,7 @@ public final class MainActivity extends AppCompatActivity implements CastService
     }
 
     private void refreshNetworkAndServerStatus() {
-        String ip = NetworkUtils.getBestLocalIpv4();
+        String ip = NetworkUtils.getBestLocalIp();
         int port = castService != null ? castService.getHttpPort() : prefs.getPreferredPort();
 
         if (ip == null || ip.isEmpty()) {
@@ -1228,6 +1326,7 @@ public final class MainActivity extends AppCompatActivity implements CastService
         } else {
             chipHotspotIp.setText(ip + ":" + port);
             tvWebUrl.setText("http://" + ip + ":" + port + "/tv");
+            maybeAutoDetectDlnaTv();
         }
 
         if (castService != null) {
@@ -1311,7 +1410,9 @@ public final class MainActivity extends AppCompatActivity implements CastService
             }
         }
 
-        if (!isUserAdjustingVolume) {
+        boolean holdOptimisticVolume = (SystemClock.elapsedRealtime() - lastHardwareVolumeKeyMs) < 1200L
+                && latestPlaybackState.getVolumePercent() >= 0;
+        if (!isUserAdjustingVolume && !holdOptimisticVolume) {
             int vol = latestPlaybackState.getVolumePercent();
             if (vol < 0) {
                 seekBarVolume.setEnabled(false);

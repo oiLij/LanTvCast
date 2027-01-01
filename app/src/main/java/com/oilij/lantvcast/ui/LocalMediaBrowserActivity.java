@@ -17,7 +17,10 @@ import android.widget.Toast;
 import androidx.activity.OnBackPressedCallback;
 import androidx.annotation.NonNull;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 
 import com.google.android.material.button.MaterialButton;
@@ -94,6 +97,9 @@ public final class LocalMediaBrowserActivity extends AppCompatActivity {
     private final List<BrowserEntry> displayedEntries = new ArrayList<>();
     private final List<QuickJump> quickJumps = new ArrayList<>();
 
+    private View layoutBrowserRoot;
+    private View layoutBrowserHeader;
+    private View layoutBrowserBottomBar;
     private MaterialButton btnCloseBrowser;
     private MaterialButton btnUpDir;
     private TextView tvBreadcrumb;
@@ -144,6 +150,7 @@ public final class LocalMediaBrowserActivity extends AppCompatActivity {
         }
 
         bindViews();
+        applyWindowInsets();
         setupQuickJumps();
         setupFilterChips();
         wireListeners();
@@ -183,6 +190,9 @@ public final class LocalMediaBrowserActivity extends AppCompatActivity {
     }
 
     private void bindViews() {
+        layoutBrowserRoot = findViewById(R.id.layoutBrowserRoot);
+        layoutBrowserHeader = findViewById(R.id.layoutBrowserHeader);
+        layoutBrowserBottomBar = findViewById(R.id.layoutBrowserBottomBar);
         btnCloseBrowser = findViewById(R.id.btnCloseBrowser);
         btnUpDir = findViewById(R.id.btnUpDir);
         tvBreadcrumb = findViewById(R.id.tvBreadcrumb);
@@ -194,6 +204,48 @@ public final class LocalMediaBrowserActivity extends AppCompatActivity {
         btnAddThisFolder = findViewById(R.id.btnAddThisFolder);
         btnToggleSelectAll = findViewById(R.id.btnToggleSelectAll);
         btnAddSelected = findViewById(R.id.btnAddSelected);
+    }
+
+    private void applyWindowInsets() {
+        if (layoutBrowserRoot == null || layoutBrowserHeader == null || layoutBrowserBottomBar == null) {
+            return;
+        }
+        final int headerBaseLeft = layoutBrowserHeader.getPaddingLeft();
+        final int headerBaseTop = layoutBrowserHeader.getPaddingTop();
+        final int headerBaseRight = layoutBrowserHeader.getPaddingRight();
+        final int headerBaseBottom = layoutBrowserHeader.getPaddingBottom();
+
+        final int bottomBaseLeft = layoutBrowserBottomBar.getPaddingLeft();
+        final int bottomBaseTop = layoutBrowserBottomBar.getPaddingTop();
+        final int bottomBaseRight = layoutBrowserBottomBar.getPaddingRight();
+        final int bottomBaseBottom = layoutBrowserBottomBar.getPaddingBottom();
+
+        final int listBaseLeft = lvBrowserEntries.getPaddingLeft();
+        final int listBaseTop = lvBrowserEntries.getPaddingTop();
+        final int listBaseRight = lvBrowserEntries.getPaddingRight();
+        final int listBaseBottom = lvBrowserEntries.getPaddingBottom();
+
+        ViewCompat.setOnApplyWindowInsetsListener(layoutBrowserRoot, (v, windowInsets) -> {
+            Insets insets = windowInsets.getInsets(
+                    WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout());
+            layoutBrowserHeader.setPadding(
+                    headerBaseLeft + insets.left,
+                    headerBaseTop + insets.top,
+                    headerBaseRight + insets.right,
+                    headerBaseBottom);
+            lvBrowserEntries.setPadding(
+                    listBaseLeft + insets.left,
+                    listBaseTop,
+                    listBaseRight + insets.right,
+                    listBaseBottom);
+            layoutBrowserBottomBar.setPadding(
+                    bottomBaseLeft + insets.left,
+                    bottomBaseTop,
+                    bottomBaseRight + insets.right,
+                    bottomBaseBottom + insets.bottom);
+            return WindowInsetsCompat.CONSUMED;
+        });
+        ViewCompat.requestApplyInsets(layoutBrowserRoot);
     }
 
     private void setupQuickJumps() {

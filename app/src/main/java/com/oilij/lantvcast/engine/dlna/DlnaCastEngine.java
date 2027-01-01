@@ -19,9 +19,17 @@ import java.util.concurrent.atomic.AtomicLong;
 public final class DlnaCastEngine implements CastEngine {
 
     private static final long MIN_PENDING_RESUME_MS = 5_000L;
-    private static final int MAX_RESUME_ATTEMPTS = 3;
-    private static final long RESUME_RETRY_INTERVAL_MS = 1_500L;
+    private static final long RESUME_WAIT_TIMEOUT_MS = 15_000L;
+    private static final int MAX_RESUME_ATTEMPTS = 5;
+    private static final long RESUME_RETRY_INTERVAL_MS = 2_000L;
     private static final int MAX_CONSECUTIVE_POLL_FAILURES = 2;
+    private static final String MSG_CODEC_REJECTED = "TV rejected file or codec — try Miracast Split";
+
+    private static final class CodecRejectedException extends Exception {
+        CodecRejectedException(Throwable cause) {
+            super(MSG_CODEC_REJECTED, cause);
+        }
+    }
 
     private final ExecutorService commandExecutor = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "LanTvCast-DlnaCmd");
@@ -49,6 +57,7 @@ public final class DlnaCastEngine implements CastEngine {
     private volatile long pendingResumeMs = 0L;
     private volatile int resumeAttempts = 0;
     private volatile long lastResumeAttemptWallMs = 0L;
+    private volatile long playSentWallMs = 0L;
     private volatile boolean sawPlaying = false;
     private volatile long lastPlayingPositionMs = 0L;
     private volatile int consecutivePollFailures = 0;
@@ -88,13 +97,14 @@ public final class DlnaCastEngine implements CastEngine {
         pendingResumeMs = (!isImage && startPositionMs >= MIN_PENDING_RESUME_MS) ? startPositionMs : 0L;
         resumeAttempts = 0;
         lastResumeAttemptWallMs = 0L;
+        playSentWallMs = 0L;
         sawPlaying = false;
         lastPlayingPositionMs = 0L;
         consecutivePollFailures = 0;
 
         emitState(true, false, 0L, 0L, volumePercent,
                 "Connecting to " + device.getFriendlyName() + "…",
-                device.getFriendlyName(), pendingResumeMs >= MIN_PENDING_RESUME_MS);
+                device.getFriendlyName(), pendingResumeMs > 0L);
 
         commandExecutor.execute(() -> {
             if (sessionCounter.get() != gen || !active) {
@@ -116,7 +126,11 @@ public final class DlnaCastEngine implements CastEngine {
                     SoapClient.setAVTransportURI(avUrl, streamUrl, item, true);
                 } catch (SoapClient.SoapHttpException ex) {
                     if (ex.statusCode == 500 || ex.soapFault) {
-                        SoapClient.setAVTransportURI(avUrl, streamUrl, item, false);
+                        try {
+                            SoapClient.setAVTransportURI(avUrl, streamUrl, item, false);
+                        } catch (SoapClient.SoapHttpException fallbackEx) {
+                            throw new CodecRejectedException(fallbackEx);
+                        }
                     } else {
                         throw ex;
                     }
@@ -137,13 +151,30 @@ public final class DlnaCastEngine implements CastEngine {
                             "Showing photo on TV",
                             device.getFriendlyName(), false);
                 } else {
-                    SoapClient.play(avUrl);
+                    try {
+                        SoapClient.play(avUrl);
+                    } catch (SoapClient.SoapHttpException playEx) {
+                        if (playEx.soapFault || playEx.statusCode == 500) {
+                            throw new CodecRejectedException(playEx);
+                        }
+                        throw playEx;
+                    }
+                    playSentWallMs = System.currentTimeMillis();
                     playing = true;
                     emitState(true, true, positionMs, durationMs, volumePercent,
                             "Casting to " + device.getFriendlyName(),
-                            device.getFriendlyName(), pendingResumeMs >= MIN_PENDING_RESUME_MS);
+                            device.getFriendlyName(), pendingResumeMs > 0L);
                 }
                 startPolling(gen);
+            } catch (CodecRejectedException ex) {
+                if (sessionCounter.get() != gen) {
+                    return;
+                }
+                active = false;
+                playing = false;
+                pendingResumeMs = 0L;
+                emitState(false, false, 0L, 0L, volumePercent,
+                        MSG_CODEC_REJECTED, device.getFriendlyName(), false);
             } catch (Exception ex) {
                 if (sessionCounter.get() != gen) {
                     return;
@@ -245,6 +276,7 @@ public final class DlnaCastEngine implements CastEngine {
         durationMs = 0L;
         pendingResumeMs = 0L;
         resumeAttempts = 0;
+        playSentWallMs = 0L;
         sawPlaying = false;
         lastPlayingPositionMs = 0L;
         consecutivePollFailures = 0;
@@ -322,25 +354,31 @@ public final class DlnaCastEngine implements CastEngine {
                 sawPlaying = true;
             }
 
-            // Auto-resume seek once TV enters PLAYING or begins advancing RelTime.
+            // Wait up to 15s after Play for PLAYING or RelTime > 0, then retry seek up to 5x spaced 2s apart.
+            long nowWall = System.currentTimeMillis();
             long targetResume = this.pendingResumeMs;
-            if (targetResume >= MIN_PENDING_RESUME_MS && (isTransportPlaying || positionMs > 0L)) {
-                long nowWall = System.currentTimeMillis();
-                if (lastResumeAttemptWallMs == 0L || (nowWall - lastResumeAttemptWallMs) >= RESUME_RETRY_INTERVAL_MS) {
-                    lastResumeAttemptWallMs = nowWall;
-                    try {
-                        SoapClient.seek(avUrl, targetResume);
-                        positionMs = targetResume;
-                        lastPlayingPositionMs = targetResume;
-                        pendingResumeMs = 0L;
-                        resumeAttempts = 0;
-                    } catch (Exception seekEx) {
-                        resumeAttempts++;
-                        if (resumeAttempts >= MAX_RESUME_ATTEMPTS) {
+            if (targetResume > 0L) {
+                if (isTransportPlaying || positionMs > 0L) {
+                    if (lastResumeAttemptWallMs == 0L || (nowWall - lastResumeAttemptWallMs) >= RESUME_RETRY_INTERVAL_MS) {
+                        lastResumeAttemptWallMs = nowWall;
+                        try {
+                            SoapClient.seek(avUrl, targetResume);
+                            positionMs = targetResume;
+                            lastPlayingPositionMs = targetResume;
                             pendingResumeMs = 0L;
                             resumeAttempts = 0;
+                        } catch (Exception seekEx) {
+                            resumeAttempts++;
+                            if (resumeAttempts >= MAX_RESUME_ATTEMPTS) {
+                                pendingResumeMs = 0L;
+                                resumeAttempts = 0;
+                            }
                         }
                     }
+                } else if (!sawPlaying && playSentWallMs > 0L
+                        && (nowWall - playSentWallMs) >= RESUME_WAIT_TIMEOUT_MS) {
+                    pendingResumeMs = 0L;
+                    resumeAttempts = 0;
                 }
             }
 
@@ -349,7 +387,7 @@ public final class DlnaCastEngine implements CastEngine {
                 if (pendingResumeMs == 0L && positionMs > 0L) {
                     lastPlayingPositionMs = positionMs;
                 }
-                statusText = pendingResumeMs >= MIN_PENDING_RESUME_MS
+                statusText = pendingResumeMs > 0L
                         ? "Resuming on " + device.getFriendlyName() + "…"
                         : "Playing on " + device.getFriendlyName();
             } else if ("PAUSED_PLAYBACK".equalsIgnoreCase(transport)) {
@@ -396,7 +434,7 @@ public final class DlnaCastEngine implements CastEngine {
             }
 
             emitState(active, playing, positionMs, durationMs, volumePercent,
-                    statusText, device.getFriendlyName(), pendingResumeMs >= MIN_PENDING_RESUME_MS);
+                    statusText, device.getFriendlyName(), pendingResumeMs > 0L);
         } catch (Exception ex) {
             if (sessionCounter.get() != gen || !active) {
                 return;
@@ -420,7 +458,7 @@ public final class DlnaCastEngine implements CastEngine {
         DlnaDevice device = this.targetDevice;
         emitState(active, playing, positionMs, durationMs, volumePercent,
                 text, device != null ? device.getFriendlyName() : "",
-                pendingResumeMs >= MIN_PENDING_RESUME_MS);
+                pendingResumeMs > 0L);
     }
 
     private void emitState(

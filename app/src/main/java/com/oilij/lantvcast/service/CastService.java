@@ -431,6 +431,20 @@ public final class CastService extends Service implements PlaybackStateListener 
         return dlnaDiscovery;
     }
 
+    public void startDlnaScan(String savedOrManualIp, DlnaDiscovery.DiscoveryListener listener) {
+        String localIp = NetworkUtils.getBestLocalIp();
+        if ((localIp == null || localIp.isEmpty())
+                && (savedOrManualIp == null || savedOrManualIp.trim().isEmpty())) {
+            if (listener != null) {
+                listener.onScanError("Turn on Mobile Hotspot or Wi-Fi first");
+                listener.onScanFinished();
+            }
+            return;
+        }
+        ensureHttpServerStarted();
+        dlnaDiscovery.startScan(savedOrManualIp, listener);
+    }
+
     public WebReceiverState getWebReceiverState() {
         return webReceiverState;
     }
@@ -472,7 +486,7 @@ public final class CastService extends Service implements PlaybackStateListener 
     }
 
     public String getWebReceiverUrl() {
-        String ip = NetworkUtils.getBestLocalIpv4();
+        String ip = NetworkUtils.getBestLocalIp();
         int port = getHttpPort();
         if (ip == null || ip.isEmpty()) {
             return "http://<Hotspot-IP>:" + port + "/tv";
@@ -645,9 +659,15 @@ public final class CastService extends Service implements PlaybackStateListener 
         };
 
         if (lastIp != null && !lastIp.trim().isEmpty()) {
+            String localIp = NetworkUtils.getBestLocalIp();
+            if (localIp == null || localIp.isEmpty()) {
+                notifyServiceToast("Turn on Mobile Hotspot or Wi-Fi first");
+                return;
+            }
+            ensureHttpServerStarted();
             dlnaDiscovery.probeSingleTarget(lastIp.trim(), listener);
         } else {
-            dlnaDiscovery.startScan("", listener);
+            startDlnaScan("", listener);
         }
     }
 
@@ -700,7 +720,7 @@ public final class CastService extends Service implements PlaybackStateListener 
             if (port <= 0) {
                 return "Unable to start local HTTP server";
             }
-            String ip = NetworkUtils.getBestLocalIpv4();
+            String ip = NetworkUtils.getBestLocalIp();
             if (ip == null || ip.isEmpty()) {
                 return "Turn on Mobile Hotspot or Wi-Fi first";
             }

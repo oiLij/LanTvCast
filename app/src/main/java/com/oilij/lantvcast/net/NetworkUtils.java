@@ -24,6 +24,10 @@ public final class NetworkUtils {
         }
     }
 
+    public static String getBestLocalIp() {
+        return getBestLocalIpv4();
+    }
+
     public static String getBestLocalIpv4() {
         InterfaceInfo info = getBestLocalInterface();
         return info != null ? info.ip : null;
@@ -47,11 +51,16 @@ public final class NetworkUtils {
                     continue;
                 }
                 for (InetAddress addr : Collections.list(nif.getInetAddresses())) {
-                    if (!(addr instanceof Inet4Address) || addr.isLoopbackAddress()) {
+                    if (!(addr instanceof Inet4Address)
+                            || addr.isLoopbackAddress()
+                            || addr.isLinkLocalAddress()) {
+                        continue;
+                    }
+                    if (!isPrivateLanIpv4(addr.getAddress())) {
                         continue;
                     }
                     String ip = addr.getHostAddress();
-                    if (ip == null || ip.startsWith("169.254.")) {
+                    if (ip == null || ip.isEmpty()) {
                         continue;
                     }
                     int score = scoreCandidate(name, ip);
@@ -67,7 +76,7 @@ public final class NetworkUtils {
     }
 
     public static String getLocalSubnetPrefix() {
-        String ip = getBestLocalIpv4();
+        String ip = getBestLocalIp();
         if (ip == null) {
             return null;
         }
@@ -78,9 +87,41 @@ public final class NetworkUtils {
         return ip.substring(0, lastDot);
     }
 
+    public static boolean isPrivateLanIpv4(byte[] addr) {
+        if (addr == null || addr.length != 4) {
+            return false;
+        }
+        int b0 = addr[0] & 0xFF;
+        int b1 = addr[1] & 0xFF;
+        int b2 = addr[2] & 0xFF;
+
+        // Explicitly reject 192.0.0.0/24 (464XLAT CLAT e.g. 192.0.0.4)
+        if (b0 == 192 && b1 == 0 && b2 == 0) {
+            return false;
+        }
+        // Explicitly reject 100.64.0.0/10 (CGNAT)
+        if (b0 == 100 && b1 >= 64 && b1 <= 127) {
+            return false;
+        }
+        // Explicitly reject 169.254.0.0/16 (link-local) and 127.0.0.0/8 (loopback)
+        if ((b0 == 169 && b1 == 254) || b0 == 127) {
+            return false;
+        }
+
+        // Accept ONLY RFC 1918 private LAN ranges:
+        // 192.168.0.0/16, 10.0.0.0/8, 172.16.0.0/12
+        if (b0 == 192 && b1 == 168) {
+            return true;
+        }
+        if (b0 == 10) {
+            return true;
+        }
+        return b0 == 172 && b1 >= 16 && b1 <= 31;
+    }
+
     private static boolean isExcludedInterface(String name) {
         return name.startsWith("rmnet")
-                || name.startsWith("v4-rmnet")
+                || name.startsWith("v4-")
                 || name.startsWith("ccmni")
                 || name.startsWith("clat")
                 || name.startsWith("pdp")
@@ -90,7 +131,9 @@ public final class NetworkUtils {
                 || name.startsWith("tap")
                 || name.startsWith("ppp")
                 || name.startsWith("dummy")
-                || name.startsWith("lo");
+                || name.startsWith("lo")
+                || name.startsWith("sit")
+                || name.startsWith("ip6tnl");
     }
 
     private static boolean isExplicitHotspotInterface(String name) {
@@ -114,51 +157,25 @@ public final class NetworkUtils {
             if (ip.startsWith("192.168.")) {
                 return 102;
             }
-            if (isPrivateRfc1918(ip)) {
-                return 100;
-            }
-            return 95;
+            return 100;
         }
         // 2. Standard Wi-Fi
         if (name.equals("wlan0") || name.startsWith("wlan0:")) {
             if (ip.startsWith("192.168.")) {
                 return 85;
             }
-            if (isPrivateRfc1918(ip)) {
-                return 80;
-            }
-            return 75;
+            return 80;
         }
         if (name.startsWith("wlan")) {
-            return isPrivateRfc1918(ip) ? 70 : 65;
+            return 70;
         }
-        // 3. Other RFC1918 private addresses
-        if (isPrivateRfc1918(ip)) {
-            if (ip.startsWith("192.168.")) {
-                return 55;
-            }
-            if (ip.startsWith("10.")) {
-                return 50;
-            }
-            return 45;
+        // 3. Other RFC1918 private LAN interfaces
+        if (ip.startsWith("192.168.")) {
+            return 55;
         }
-        return 10;
-    }
-
-    private static boolean isPrivateRfc1918(String ip) {
         if (ip.startsWith("10.")) {
-            return true;
+            return 50;
         }
-        if (ip.startsWith("172.")) {
-            String[] parts = ip.split("\\.");
-            if (parts.length == 4) {
-                try {
-                    int second = Integer.parseInt(parts[1]);
-                    return second >= 16 && second <= 31;
-                } catch (NumberFormatException ignored) {
-                }
-            }
-        }
-        return ip.startsWith("192.168.");
+        return 45;
     }
 }

@@ -3,7 +3,7 @@
     <string name="app_name">LanTvCast</string>
 
     <!-- Top bar & banners -->
-    <string name="ip_not_found">No Hotspot IP</string>
+    <string name="ip_not_found">No Hotspot / LAN</string>
     <string name="battery_banner_title">Allow Unrestricted Battery</string>
     <string name="battery_banner_body">Required on Vivo / Funtouch OS so hotspot casting continues when the phone is locked.</string>
     <string name="battery_allow">Allow</string>
@@ -21,7 +21,8 @@
     <!-- Media card & Queue -->
     <string name="media_section_title">Media Source</string>
     <string name="browse_storage">Browse Storage</string>
-    <string name="add_files_saf">Add Files (SAF)</string>
+    <string name="browse_short">Browse</string>
+    <string name="add_files_saf">Add Files</string>
     <string name="pick_video">Pick Video</string>
     <string name="pick_files">Pick Files</string>
     <string name="pick_folder">Pick Folder</string>
