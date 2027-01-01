@@ -34,4 +34,7 @@ public interface CastEngine {
 
     default void setFillScreen(boolean fill) {
     }
+
+    default void setPhotoRotation(int degrees) {
+    }
 }

@@ -33,13 +33,14 @@ import com.google.android.material.progressindicator.LinearProgressIndicator;
 import com.oilij.lantvcast.R;
 import com.oilij.lantvcast.model.MediaItem;
 import com.oilij.lantvcast.model.MediaType;
+import com.oilij.lantvcast.model.QueueMediaFilter;
+import com.oilij.lantvcast.prefs.CastPrefs;
 import com.oilij.lantvcast.util.MediaUriHelper;
 import com.oilij.lantvcast.util.StoragePermissionHelper;
 
 import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -51,6 +52,10 @@ import java.util.concurrent.atomic.AtomicLong;
 public final class LocalMediaBrowserActivity extends AppCompatActivity {
 
     public static final String EXTRA_SELECTED_PATHS = "selected_paths";
+    public static final String EXTRA_QUEUE_FILTER = "queue_filter";
+    public static final String EXTRA_START_INDEX = "start_index";
+    public static final String EXTRA_REPLACE_QUEUE = "replace_queue";
+    public static final String EXTRA_START_IMMEDIATELY = "start_immediately";
 
     private static final String STATE_CURRENT_PATH = "state_current_path";
     private static final String STATE_SELECTED_PATHS = "state_selected_paths";
@@ -90,10 +95,16 @@ public final class LocalMediaBrowserActivity extends AppCompatActivity {
     });
     private final AtomicLong dirLoadGen = new AtomicLong(0L);
 
+    private CastPrefs prefs;
     private File rootDir;
     private File currentDir;
-    private MediaType activeFilter = null; // null = All
+    private QueueMediaFilter activeFilter = QueueMediaFilter.ALL;
+    private boolean suppressChipCallback = false;
+
     private final Set<String> selectedPaths = new LinkedHashSet<>();
+    private final List<BrowserEntry> currentFolderFolders = new ArrayList<>();
+    private final List<BrowserEntry> currentFolderDirectFiles = new ArrayList<>();
+    private final List<MediaItem> currentFolderAllItems = new ArrayList<>();
     private final List<BrowserEntry> displayedEntries = new ArrayList<>();
     private final List<QuickJump> quickJumps = new ArrayList<>();
 
@@ -105,12 +116,17 @@ public final class LocalMediaBrowserActivity extends AppCompatActivity {
     private TextView tvBreadcrumb;
     private ChipGroup chipGroupQuickJumps;
     private ChipGroup chipGroupFilter;
+    private Chip chipFilterAll;
+    private Chip chipFilterVideo;
+    private Chip chipFilterAudio;
+    private Chip chipFilterPhotos;
+    private TextView tvFilterZeroWarning;
     private LinearProgressIndicator progressBrowserScan;
     private ListView lvBrowserEntries;
     private TextView tvEmptyDir;
-    private MaterialButton btnAddThisFolder;
     private MaterialButton btnToggleSelectAll;
-    private MaterialButton btnAddSelected;
+    private MaterialButton btnAddToQueue;
+    private MaterialButton btnPlayFolder;
 
     private BrowserAdapter adapter;
 
@@ -127,6 +143,9 @@ public final class LocalMediaBrowserActivity extends AppCompatActivity {
             return;
         }
 
+        prefs = new CastPrefs(this);
+        activeFilter = prefs.getQueueMediaFilter();
+
         File ext = Environment.getExternalStorageDirectory();
         rootDir = (ext != null && ext.exists()) ? ext : new File("/storage/emulated/0");
         currentDir = rootDir;
@@ -138,7 +157,7 @@ public final class LocalMediaBrowserActivity extends AppCompatActivity {
             }
             String savedFilter = savedInstanceState.getString(STATE_FILTER_NAME, "");
             if (!savedFilter.isEmpty()) {
-                activeFilter = MediaType.fromString(savedFilter);
+                activeFilter = QueueMediaFilter.fromId(savedFilter);
             }
             String savedDir = savedInstanceState.getString(STATE_CURRENT_PATH, "");
             if (!savedDir.isEmpty()) {
@@ -169,7 +188,7 @@ public final class LocalMediaBrowserActivity extends AppCompatActivity {
             outState.putString(STATE_CURRENT_PATH, currentDir.getAbsolutePath());
         }
         outState.putStringArrayList(STATE_SELECTED_PATHS, new ArrayList<>(selectedPaths));
-        outState.putString(STATE_FILTER_NAME, activeFilter != null ? activeFilter.name() : "");
+        outState.putString(STATE_FILTER_NAME, activeFilter.name());
     }
 
     @Override
@@ -198,12 +217,17 @@ public final class LocalMediaBrowserActivity extends AppCompatActivity {
         tvBreadcrumb = findViewById(R.id.tvBreadcrumb);
         chipGroupQuickJumps = findViewById(R.id.chipGroupQuickJumps);
         chipGroupFilter = findViewById(R.id.chipGroupFilter);
+        chipFilterAll = findViewById(R.id.chipFilterAll);
+        chipFilterVideo = findViewById(R.id.chipFilterVideo);
+        chipFilterAudio = findViewById(R.id.chipFilterAudio);
+        chipFilterPhotos = findViewById(R.id.chipFilterPhotos);
+        tvFilterZeroWarning = findViewById(R.id.tvFilterZeroWarning);
         progressBrowserScan = findViewById(R.id.progressBrowserScan);
         lvBrowserEntries = findViewById(R.id.lvBrowserEntries);
         tvEmptyDir = findViewById(R.id.tvEmptyDir);
-        btnAddThisFolder = findViewById(R.id.btnAddThisFolder);
         btnToggleSelectAll = findViewById(R.id.btnToggleSelectAll);
-        btnAddSelected = findViewById(R.id.btnAddSelected);
+        btnAddToQueue = findViewById(R.id.btnAddToQueue);
+        btnPlayFolder = findViewById(R.id.btnPlayFolder);
     }
 
     private void applyWindowInsets() {
@@ -260,7 +284,6 @@ public final class LocalMediaBrowserActivity extends AppCompatActivity {
         candidates.add(new QuickJump("DCIM", new File(rootDir, "DCIM")));
         candidates.add(new QuickJump("Pictures", new File(rootDir, "Pictures")));
 
-        LayoutInflater inflater = LayoutInflater.from(this);
         for (QuickJump qj : candidates) {
             if (qj.dir != null && qj.dir.exists() && qj.dir.isDirectory()) {
                 Chip chip = new Chip(this);
@@ -277,34 +300,41 @@ public final class LocalMediaBrowserActivity extends AppCompatActivity {
     }
 
     private void setupFilterChips() {
-        if (activeFilter == null) {
-            chipGroupFilter.check(R.id.chipFilterAll);
-        } else if (activeFilter == MediaType.VIDEO) {
-            chipGroupFilter.check(R.id.chipFilterVideo);
-        } else if (activeFilter == MediaType.AUDIO) {
-            chipGroupFilter.check(R.id.chipFilterAudio);
-        } else {
-            chipGroupFilter.check(R.id.chipFilterPhotos);
-        }
-
+        applyCheckedFilterChip();
         chipGroupFilter.setOnCheckedStateChangeListener((group, checkedIds) -> {
-            if (checkedIds.isEmpty()) {
+            if (suppressChipCallback || checkedIds.isEmpty()) {
                 return;
             }
             int id = checkedIds.get(0);
-            MediaType nextFilter = null;
+            QueueMediaFilter nextFilter = QueueMediaFilter.ALL;
             if (id == R.id.chipFilterVideo) {
-                nextFilter = MediaType.VIDEO;
+                nextFilter = QueueMediaFilter.VIDEOS_ONLY;
             } else if (id == R.id.chipFilterAudio) {
-                nextFilter = MediaType.AUDIO;
+                nextFilter = QueueMediaFilter.AUDIO_ONLY;
             } else if (id == R.id.chipFilterPhotos) {
-                nextFilter = MediaType.IMAGE;
+                nextFilter = QueueMediaFilter.PHOTOS_ONLY;
             }
             if (nextFilter != activeFilter) {
                 activeFilter = nextFilter;
-                loadDirectory(currentDir);
+                prefs.setQueueMediaFilter(activeFilter);
+                rebuildDisplayedEntries();
+                updateFilterChipsAndActionButtons();
             }
         });
+    }
+
+    private void applyCheckedFilterChip() {
+        suppressChipCallback = true;
+        if (activeFilter == QueueMediaFilter.VIDEOS_ONLY) {
+            chipGroupFilter.check(R.id.chipFilterVideo);
+        } else if (activeFilter == QueueMediaFilter.AUDIO_ONLY) {
+            chipGroupFilter.check(R.id.chipFilterAudio);
+        } else if (activeFilter == QueueMediaFilter.PHOTOS_ONLY) {
+            chipGroupFilter.check(R.id.chipFilterPhotos);
+        } else {
+            chipGroupFilter.check(R.id.chipFilterAll);
+        }
+        suppressChipCallback = false;
     }
 
     private void wireListeners() {
@@ -323,13 +353,13 @@ public final class LocalMediaBrowserActivity extends AppCompatActivity {
             if (entry.isDirectory) {
                 loadDirectory(entry.file);
             } else {
-                toggleFileSelection(entry.path);
+                playSingleFileInFolder(entry);
             }
         });
 
-        btnAddThisFolder.setOnClickListener(v -> addCurrentFolderAndFinish());
         btnToggleSelectAll.setOnClickListener(v -> toggleSelectAllOrClear());
-        btnAddSelected.setOnClickListener(v -> finishWithPaths(new ArrayList<>(selectedPaths)));
+        btnAddToQueue.setOnClickListener(v -> commitSelection(false));
+        btnPlayFolder.setOnClickListener(v -> commitSelection(true));
     }
 
     private void setupBackNavigation() {
@@ -373,7 +403,6 @@ public final class LocalMediaBrowserActivity extends AppCompatActivity {
         updateHeaderUi();
 
         final long gen = dirLoadGen.incrementAndGet();
-        final MediaType filterSnapshot = activeFilter;
         progressBrowserScan.setVisibility(View.VISIBLE);
 
         ioExecutor.execute(() -> {
@@ -393,9 +422,7 @@ public final class LocalMediaBrowserActivity extends AppCompatActivity {
                     } else if (child.isFile() && child.canRead()) {
                         if (MediaItem.isSupportedMediaFile(name, null)) {
                             MediaType type = MediaItem.resolveMediaType(name, null);
-                            if (filterSnapshot == null || type == filterSnapshot) {
-                                fileEntries.add(new BrowserEntry(child, false, type, child.length()));
-                            }
+                            fileEntries.add(new BrowserEntry(child, false, type, child.length()));
                         }
                     }
                 }
@@ -406,23 +433,46 @@ public final class LocalMediaBrowserActivity extends AppCompatActivity {
             fileEntries.sort((a, b) -> MediaUriHelper.compareNaturalStrings(
                     a.file.getName(), b.file.getName()));
 
-            List<BrowserEntry> combined = new ArrayList<>(folderEntries.size() + fileEntries.size());
-            combined.addAll(folderEntries);
-            combined.addAll(fileEntries);
+            List<MediaItem> recursiveItems = MediaUriHelper.scanLocalFolder(targetDir, null);
 
             runOnUiThread(() -> {
                 if (dirLoadGen.get() != gen) {
                     return;
                 }
                 progressBrowserScan.setVisibility(View.GONE);
-                displayedEntries.clear();
-                displayedEntries.addAll(combined);
-                adapter.notifyDataSetChanged();
+                currentFolderFolders.clear();
+                currentFolderFolders.addAll(folderEntries);
+                currentFolderDirectFiles.clear();
+                currentFolderDirectFiles.addAll(fileEntries);
+                currentFolderAllItems.clear();
+                currentFolderAllItems.addAll(recursiveItems);
+
+                rebuildDisplayedEntries();
                 lvBrowserEntries.setSelection(0);
-                tvEmptyDir.setVisibility(combined.isEmpty() ? View.VISIBLE : View.GONE);
-                updateActionButtons();
+                updateFilterChipsAndActionButtons();
             });
         });
+    }
+
+    private void rebuildDisplayedEntries() {
+        displayedEntries.clear();
+        displayedEntries.addAll(currentFolderFolders);
+        for (BrowserEntry entry : currentFolderDirectFiles) {
+            if (activeFilter.matchesFile(entry.file.getName(), null)) {
+                displayedEntries.add(entry);
+            }
+        }
+        adapter.notifyDataSetChanged();
+
+        if (displayedEntries.isEmpty()) {
+            boolean hasHiddenOtherTypes = !currentFolderAllItems.isEmpty() || !currentFolderDirectFiles.isEmpty();
+            tvEmptyDir.setText(hasHiddenOtherTypes
+                    ? R.string.zero_matching_hint
+                    : R.string.browser_empty_dir);
+            tvEmptyDir.setVisibility(View.VISIBLE);
+        } else {
+            tvEmptyDir.setVisibility(View.GONE);
+        }
     }
 
     private void updateHeaderUi() {
@@ -461,7 +511,7 @@ public final class LocalMediaBrowserActivity extends AppCompatActivity {
             selectedPaths.add(path);
         }
         adapter.notifyDataSetChanged();
-        updateActionButtons();
+        updateFilterChipsAndActionButtons();
     }
 
     private void quickAddFolder(File folder) {
@@ -469,7 +519,7 @@ public final class LocalMediaBrowserActivity extends AppCompatActivity {
             return;
         }
         progressBrowserScan.setVisibility(View.VISIBLE);
-        MediaUriHelper.scanLocalFolderAsync(folder, activeFilter, new MediaUriHelper.FolderScanCallback() {
+        MediaUriHelper.scanLocalFolderAsync(folder, null, new MediaUriHelper.FolderScanCallback() {
             @Override
             public void onScanComplete(List<MediaItem> items) {
                 progressBrowserScan.setVisibility(View.GONE);
@@ -480,19 +530,20 @@ public final class LocalMediaBrowserActivity extends AppCompatActivity {
                             Toast.LENGTH_SHORT).show();
                     return;
                 }
-                int addedCount = 0;
+                int matchingAdded = 0;
                 for (MediaItem item : items) {
                     if (item != null && item.getVideoUri() != null && item.getVideoUri().getPath() != null) {
-                        if (selectedPaths.add(item.getVideoUri().getPath())) {
-                            addedCount++;
+                        if (selectedPaths.add(item.getVideoUri().getPath()) && activeFilter.matches(item)) {
+                            matchingAdded++;
                         }
                     }
                 }
                 adapter.notifyDataSetChanged();
-                updateActionButtons();
+                updateFilterChipsAndActionButtons();
+                int filteredTotal = getFilteredSelectedPaths().size();
                 Toast.makeText(
                         LocalMediaBrowserActivity.this,
-                        getString(R.string.quick_added_folder_fmt, addedCount, folder.getName(), selectedPaths.size()),
+                        getString(R.string.quick_added_folder_fmt, matchingAdded, folder.getName(), filteredTotal),
                         Toast.LENGTH_SHORT).show();
             }
 
@@ -504,42 +555,87 @@ public final class LocalMediaBrowserActivity extends AppCompatActivity {
         });
     }
 
-    private void addCurrentFolderAndFinish() {
-        if (currentDir == null || !currentDir.isDirectory()) {
+    private void playSingleFileInFolder(BrowserEntry tappedEntry) {
+        if (tappedEntry == null || tappedEntry.isDirectory) {
             return;
         }
-        progressBrowserScan.setVisibility(View.VISIBLE);
-        btnAddThisFolder.setEnabled(false);
-        MediaUriHelper.scanLocalFolderAsync(currentDir, activeFilter, new MediaUriHelper.FolderScanCallback() {
-            @Override
-            public void onScanComplete(List<MediaItem> items) {
-                progressBrowserScan.setVisibility(View.GONE);
-                btnAddThisFolder.setEnabled(true);
-                Set<String> merged = new LinkedHashSet<>(selectedPaths);
-                if (items != null) {
-                    for (MediaItem item : items) {
-                        if (item != null && item.getVideoUri() != null && item.getVideoUri().getPath() != null) {
-                            merged.add(item.getVideoUri().getPath());
-                        }
-                    }
-                }
-                if (merged.isEmpty()) {
-                    Toast.makeText(
-                            LocalMediaBrowserActivity.this,
-                            R.string.no_media_in_current_folder,
-                            Toast.LENGTH_SHORT).show();
-                    return;
-                }
-                finishWithPaths(new ArrayList<>(merged));
-            }
+        if (!activeFilter.matchesFile(tappedEntry.file.getName(), null)) {
+            Toast.makeText(this, R.string.zero_matching_items, Toast.LENGTH_SHORT).show();
+            return;
+        }
+        prefs.setQueueMediaFilter(activeFilter);
 
-            @Override
-            public void onScanError(String message) {
-                progressBrowserScan.setVisibility(View.GONE);
-                btnAddThisFolder.setEnabled(true);
-                Toast.makeText(LocalMediaBrowserActivity.this, message, Toast.LENGTH_SHORT).show();
+        ArrayList<String> filteredPaths = new ArrayList<>();
+        // Prefer direct matching files when staying in the current flat folder, or recursive items if present
+        List<MediaItem> filteredItems = activeFilter.filter(currentFolderAllItems);
+        for (MediaItem item : filteredItems) {
+            if (item != null && item.getVideoUri() != null && item.getVideoUri().getPath() != null) {
+                filteredPaths.add(item.getVideoUri().getPath());
             }
-        });
+        }
+        int startIndex = filteredPaths.indexOf(tappedEntry.path);
+        if (startIndex < 0) {
+            filteredPaths.clear();
+            for (BrowserEntry entry : currentFolderDirectFiles) {
+                if (activeFilter.matchesFile(entry.file.getName(), null)) {
+                    filteredPaths.add(entry.path);
+                }
+            }
+            startIndex = filteredPaths.indexOf(tappedEntry.path);
+        }
+        if (startIndex < 0) {
+            filteredPaths.clear();
+            filteredPaths.add(tappedEntry.path);
+            startIndex = 0;
+        }
+        finishWithResult(filteredPaths, startIndex, true, true);
+    }
+
+    private void commitSelection(boolean startImmediately) {
+        prefs.setQueueMediaFilter(activeFilter);
+
+        ArrayList<String> pathsToReturn;
+        boolean replaceQueue;
+        if (!selectedPaths.isEmpty()) {
+            pathsToReturn = getFilteredSelectedPaths();
+            replaceQueue = startImmediately;
+        } else {
+            pathsToReturn = getFilteredCurrentFolderPaths();
+            replaceQueue = startImmediately;
+        }
+
+        if (pathsToReturn.isEmpty()) {
+            Toast.makeText(this, R.string.zero_matching_items, Toast.LENGTH_SHORT).show();
+            return;
+        }
+        finishWithResult(pathsToReturn, 0, replaceQueue, startImmediately);
+    }
+
+    private ArrayList<String> getFilteredSelectedPaths() {
+        ArrayList<String> result = new ArrayList<>();
+        for (String path : selectedPaths) {
+            if (path == null || path.isEmpty()) {
+                continue;
+            }
+            File f = new File(path);
+            if (f.exists() && f.isFile() && activeFilter.matchesFile(f.getName(), null)) {
+                result.add(path);
+            }
+        }
+        result.sort((p1, p2) -> MediaUriHelper.compareNaturalStrings(
+                new File(p1).getName(), new File(p2).getName()));
+        return result;
+    }
+
+    private ArrayList<String> getFilteredCurrentFolderPaths() {
+        List<MediaItem> filtered = activeFilter.filter(currentFolderAllItems);
+        ArrayList<String> result = new ArrayList<>(filtered.size());
+        for (MediaItem item : filtered) {
+            if (item != null && item.getVideoUri() != null && item.getVideoUri().getPath() != null) {
+                result.add(item.getVideoUri().getPath());
+            }
+        }
+        return result;
     }
 
     private void toggleSelectAllOrClear() {
@@ -553,7 +649,7 @@ public final class LocalMediaBrowserActivity extends AppCompatActivity {
             }
         }
         adapter.notifyDataSetChanged();
-        updateActionButtons();
+        updateFilterChipsAndActionButtons();
     }
 
     private List<BrowserEntry> getDisplayedFileEntries() {
@@ -578,25 +674,85 @@ public final class LocalMediaBrowserActivity extends AppCompatActivity {
         return true;
     }
 
-    private void updateActionButtons() {
-        int count = selectedPaths.size();
-        btnAddSelected.setEnabled(count > 0);
-        btnAddSelected.setText(count > 0
-                ? getString(R.string.add_selected_fmt, count)
-                : getString(R.string.add_selected_zero));
+    private void updateFilterChipsAndActionButtons() {
+        int countAll = 0;
+        int countVideo = 0;
+        int countAudio = 0;
+        int countPhotos = 0;
+
+        if (!selectedPaths.isEmpty()) {
+            for (String path : selectedPaths) {
+                String name = new File(path).getName();
+                if (QueueMediaFilter.ALL.matchesFile(name, null)) countAll++;
+                if (QueueMediaFilter.VIDEOS_ONLY.matchesFile(name, null)) countVideo++;
+                if (QueueMediaFilter.AUDIO_ONLY.matchesFile(name, null)) countAudio++;
+                if (QueueMediaFilter.PHOTOS_ONLY.matchesFile(name, null)) countPhotos++;
+            }
+        } else {
+            countAll = QueueMediaFilter.ALL.countMatching(currentFolderAllItems);
+            countVideo = QueueMediaFilter.VIDEOS_ONLY.countMatching(currentFolderAllItems);
+            countAudio = QueueMediaFilter.AUDIO_ONLY.countMatching(currentFolderAllItems);
+            countPhotos = QueueMediaFilter.PHOTOS_ONLY.countMatching(currentFolderAllItems);
+        }
+
+        chipFilterAll.setText(QueueMediaFilter.ALL.formatCountLabel(countAll));
+        chipFilterAll.setEnabled(countAll > 0);
+
+        chipFilterVideo.setText(QueueMediaFilter.VIDEOS_ONLY.formatCountLabel(countVideo));
+        chipFilterVideo.setEnabled(countVideo > 0);
+
+        chipFilterAudio.setText(QueueMediaFilter.AUDIO_ONLY.formatCountLabel(countAudio));
+        chipFilterAudio.setEnabled(countAudio > 0);
+
+        chipFilterPhotos.setText(QueueMediaFilter.PHOTOS_ONLY.formatCountLabel(countPhotos));
+        chipFilterPhotos.setEnabled(countPhotos > 0);
+
+        applyCheckedFilterChip();
+
+        int activeCount = getCountForFilter(activeFilter, countAll, countVideo, countAudio, countPhotos);
+        tvFilterZeroWarning.setVisibility(activeCount == 0 ? View.VISIBLE : View.GONE);
+
+        if (!selectedPaths.isEmpty()) {
+            btnPlayFolder.setText(getString(R.string.play_selected_fmt, activeCount));
+        } else {
+            btnPlayFolder.setText(activeCount > 0
+                    ? getString(R.string.play_folder_fmt, activeCount)
+                    : getString(R.string.play_folder_zero));
+        }
+        btnAddToQueue.setEnabled(activeCount > 0);
 
         List<BrowserEntry> fileEntries = getDisplayedFileEntries();
         boolean showClear = areAllDisplayedFilesSelected(fileEntries)
-                || (fileEntries.isEmpty() && count > 0);
+                || (fileEntries.isEmpty() && !selectedPaths.isEmpty());
         btnToggleSelectAll.setText(showClear
                 ? R.string.clear_selection
                 : R.string.select_all_in_folder);
-        btnToggleSelectAll.setEnabled(!fileEntries.isEmpty() || count > 0);
+        btnToggleSelectAll.setEnabled(!fileEntries.isEmpty() || !selectedPaths.isEmpty());
     }
 
-    private void finishWithPaths(ArrayList<String> paths) {
+    private static int getCountForFilter(
+            QueueMediaFilter filter,
+            int countAll,
+            int countVideo,
+            int countAudio,
+            int countPhotos) {
+        if (filter == QueueMediaFilter.VIDEOS_ONLY) return countVideo;
+        if (filter == QueueMediaFilter.AUDIO_ONLY) return countAudio;
+        if (filter == QueueMediaFilter.PHOTOS_ONLY) return countPhotos;
+        return countAll;
+    }
+
+    private void finishWithResult(
+            ArrayList<String> paths,
+            int startIndex,
+            boolean replaceQueue,
+            boolean startImmediately) {
         Intent data = new Intent();
         data.putStringArrayListExtra(EXTRA_SELECTED_PATHS, paths);
+        data.putExtra(EXTRA_QUEUE_FILTER, activeFilter.name());
+        data.putExtra(EXTRA_START_INDEX, Math.max(0, startIndex));
+        data.putExtra(EXTRA_REPLACE_QUEUE, replaceQueue);
+        data.putExtra(EXTRA_START_IMMEDIATELY, startImmediately);
         setResult(RESULT_OK, data);
         finish();
     }
@@ -649,6 +805,7 @@ public final class LocalMediaBrowserActivity extends AppCompatActivity {
                 holder.ivIcon.setImageResource(R.drawable.ic_folder);
                 holder.tvMeta.setText(R.string.folder_label);
                 holder.cbSelect.setVisibility(View.GONE);
+                holder.cbSelect.setOnClickListener(null);
                 holder.btnQuickAdd.setVisibility(View.VISIBLE);
                 holder.btnQuickAdd.setOnClickListener(v -> quickAddFolder(entry.file));
                 styleEntryCard(holder.card, false);
@@ -670,6 +827,7 @@ public final class LocalMediaBrowserActivity extends AppCompatActivity {
                 holder.cbSelect.setVisibility(View.VISIBLE);
                 boolean checked = selectedPaths.contains(entry.path);
                 holder.cbSelect.setChecked(checked);
+                holder.cbSelect.setOnClickListener(v -> toggleFileSelection(entry.path));
                 styleEntryCard(holder.card, checked);
             }
 

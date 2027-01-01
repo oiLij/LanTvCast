@@ -121,4 +121,32 @@
     <string name="select_tv_first">Please scan or enter a TV IP first</string>
     <string name="need_overlay_first">Overlay permission is required for background Miracast playback</string>
     <string name="need_display_first">Connect a wireless display first in Settings</string>
+
+    <!-- Strict Queue Filter, Slideshow, NowPlaying & Queue Sheet -->
+    <string name="zero_matching_items">0 matching items</string>
+    <string name="zero_matching_hint">0 matching items — switch filter or choose another folder</string>
+    <string name="slideshow_ended">Slideshow ended</string>
+    <string name="play_folder_fmt">Play Folder (%1$d)</string>
+    <string name="play_folder_zero">Play Folder (0)</string>
+    <string name="play_selected_fmt">Play Selected (%1$d)</string>
+    <string name="add_to_queue">Add to Queue</string>
+    <string name="tap_to_play_hint">Tap file to play · Checkbox to select multiple</string>
+    <string name="mini_player_open">Open full player</string>
+    <string name="now_playing_back">Back to browser</string>
+    <string name="now_playing_queue">Open queue</string>
+    <string name="stop_cast_btn">Stop Cast</string>
+    <string name="mute_toggle">Mute or unmute</string>
+    <string name="repeat_fmt">Repeat: %1$s</string>
+    <string name="shuffle_label">Shuffle</string>
+    <string name="slideshow_interval_fmt">Slideshow: %1$ds</string>
+    <string name="rotate_90">Rotate 90°</string>
+    <string name="rotate_dlna_hint">Photo rotation is unavailable in Direct TV Push mode</string>
+    <string name="queue_sheet_title_fmt">Queue · %1$s (%2$d)</string>
+    <string name="move_up">Move up</string>
+    <string name="move_down">Move down</string>
+    <string name="viewing_badge">Viewing</string>
+    <string name="queue_empty">Queue is empty</string>
+    <string name="filter_videos_only">Videos Only</string>
+    <string name="filter_audio_only">Audio Only</string>
+    <string name="filter_photos_only">Photos Only</string>
 </resources>

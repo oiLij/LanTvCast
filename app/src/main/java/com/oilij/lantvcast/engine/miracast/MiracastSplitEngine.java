@@ -264,6 +264,16 @@ public final class MiracastSplitEngine implements CastEngine {
     }
 
     @Override
+    public void setPhotoRotation(int degrees) {
+        mainHandler.post(() -> {
+            if (active && presentation != null) {
+                presentation.setPhotoRotation(degrees);
+                publishState();
+            }
+        });
+    }
+
+    @Override
     public void stop() {
         mainHandler.post(() -> {
             active = false;

@@ -70,6 +70,11 @@
             android:name=".ui.LocalMediaBrowserActivity"
             android:exported="false" />
 
+        <activity
+            android:name=".ui.NowPlayingActivity"
+            android:exported="false"
+            android:launchMode="singleTop" />
+
         <service
             android:name=".service.CastService"
             android:exported="false"

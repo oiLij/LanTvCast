@@ -19,6 +19,13 @@ public final class PlaybackState {
     private final float playbackSpeed;
     private final boolean fillScreen;
     private final boolean pendingResume;
+    private final QueueMediaFilter queueMediaFilter;
+    private final int queueIndex;
+    private final int queueSize;
+    private final RepeatMode repeatMode;
+    private final boolean shuffleEnabled;
+    private final int slideshowIntervalSec;
+    private final int photoRotationDegrees;
 
     public PlaybackState(
             boolean active,
@@ -64,6 +71,32 @@ public final class PlaybackState {
             float playbackSpeed,
             boolean fillScreen,
             boolean pendingResume) {
+        this(active, playing, positionMs, durationMs, volumePercent, statusText, targetName, mode,
+                audioTracks, selectedAudioTrackIndex, playbackSpeed, fillScreen, pendingResume,
+                QueueMediaFilter.ALL, -1, 0, RepeatMode.OFF, false, 8, 0);
+    }
+
+    public PlaybackState(
+            boolean active,
+            boolean playing,
+            long positionMs,
+            long durationMs,
+            int volumePercent,
+            String statusText,
+            String targetName,
+            CastMode mode,
+            List<AudioTrackOption> audioTracks,
+            int selectedAudioTrackIndex,
+            float playbackSpeed,
+            boolean fillScreen,
+            boolean pendingResume,
+            QueueMediaFilter queueMediaFilter,
+            int queueIndex,
+            int queueSize,
+            RepeatMode repeatMode,
+            boolean shuffleEnabled,
+            int slideshowIntervalSec,
+            int photoRotationDegrees) {
         this.active = active;
         this.playing = playing;
         this.positionMs = Math.max(0L, positionMs);
@@ -81,6 +114,69 @@ public final class PlaybackState {
         this.playbackSpeed = (Float.isNaN(playbackSpeed) || playbackSpeed <= 0f) ? 1.0f : playbackSpeed;
         this.fillScreen = fillScreen;
         this.pendingResume = pendingResume;
+        this.queueMediaFilter = queueMediaFilter != null ? queueMediaFilter : QueueMediaFilter.ALL;
+        this.queueIndex = queueIndex;
+        this.queueSize = Math.max(0, queueSize);
+        this.repeatMode = repeatMode != null ? repeatMode : RepeatMode.OFF;
+        this.shuffleEnabled = shuffleEnabled;
+        this.slideshowIntervalSec = (slideshowIntervalSec == 5 || slideshowIntervalSec == 15) ? slideshowIntervalSec : 8;
+        this.photoRotationDegrees = ((photoRotationDegrees % 360) + 360) % 360;
+    }
+
+    public PlaybackState withQueueAndSlideshow(
+            boolean playingOverride,
+            QueueMediaFilter filter,
+            int qIndex,
+            int qSize,
+            RepeatMode rMode,
+            boolean shuffle,
+            int intervalSec,
+            int rotationDeg) {
+        return new PlaybackState(
+                active,
+                playingOverride,
+                positionMs,
+                durationMs,
+                volumePercent,
+                statusText,
+                targetName,
+                mode,
+                audioTracks,
+                selectedAudioTrackIndex,
+                playbackSpeed,
+                fillScreen,
+                pendingResume,
+                filter,
+                qIndex,
+                qSize,
+                rMode,
+                shuffle,
+                intervalSec,
+                rotationDeg);
+    }
+
+    public PlaybackState withVolumePercent(int nextVolumePercent) {
+        return new PlaybackState(
+                active,
+                playing,
+                positionMs,
+                durationMs,
+                nextVolumePercent,
+                statusText,
+                targetName,
+                mode,
+                audioTracks,
+                selectedAudioTrackIndex,
+                playbackSpeed,
+                fillScreen,
+                pendingResume,
+                queueMediaFilter,
+                queueIndex,
+                queueSize,
+                repeatMode,
+                shuffleEnabled,
+                slideshowIntervalSec,
+                photoRotationDegrees);
     }
 
     public static PlaybackState idle(CastMode mode) {
@@ -144,5 +240,33 @@ public final class PlaybackState {
 
     public boolean isPendingResume() {
         return pendingResume;
+    }
+
+    public QueueMediaFilter getQueueMediaFilter() {
+        return queueMediaFilter;
+    }
+
+    public int getQueueIndex() {
+        return queueIndex;
+    }
+
+    public int getQueueSize() {
+        return queueSize;
+    }
+
+    public RepeatMode getRepeatMode() {
+        return repeatMode;
+    }
+
+    public boolean isShuffleEnabled() {
+        return shuffleEnabled;
+    }
+
+    public int getSlideshowIntervalSec() {
+        return slideshowIntervalSec;
+    }
+
+    public int getPhotoRotationDegrees() {
+        return photoRotationDegrees;
     }
 }

@@ -109,6 +109,14 @@ public final class WebCastEngine implements CastEngine {
     }
 
     @Override
+    public void setPhotoRotation(int degrees) {
+        if (!active || currentMediaType != MediaType.IMAGE) return;
+        int normalized = ((degrees % 360) + 360) % 360;
+        receiverState.enqueueCommand("rotate", normalized);
+        publishSnapshot();
+    }
+
+    @Override
     public void stop() {
         stopTicker();
         active = false;

@@ -131,6 +131,7 @@ public final class CastPresentation extends Presentation implements SurfaceHolde
     private int selectedAudioTrackIndex = -1;
     private float playbackSpeed = 1.0f;
     private boolean fillScreen = false;
+    private int photoRotationDegrees = 0;
 
     public CastPresentation(
             Context displayContext,
@@ -207,6 +208,11 @@ public final class CastPresentation extends Presentation implements SurfaceHolde
                 Gravity.CENTER));
         imageView.setBackgroundColor(Color.BLACK);
         imageView.setScaleType(fillScreen ? ImageView.ScaleType.CENTER_CROP : ImageView.ScaleType.FIT_CENTER);
+        imageView.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+            if (mediaType == MediaType.IMAGE && currentBitmap != null && !currentBitmap.isRecycled()) {
+                applyImageMatrix();
+            }
+        });
         rootLayout.addView(imageView);
 
         audioPanel = buildAudioPanel();
@@ -373,10 +379,8 @@ public final class CastPresentation extends Presentation implements SurfaceHolde
                     }
                     Bitmap previous = currentBitmap;
                     currentBitmap = finalBitmap;
-                    imageView.setScaleType(fillScreen
-                            ? ImageView.ScaleType.CENTER_CROP
-                            : ImageView.ScaleType.FIT_CENTER);
                     imageView.setImageBitmap(finalBitmap);
+                    applyImageMatrix();
                     if (previous != null && previous != finalBitmap && !previous.isRecycled()) {
                         previous.recycle();
                     }
@@ -718,9 +722,7 @@ public final class CastPresentation extends Presentation implements SurfaceHolde
     public void setFillScreen(boolean fill) {
         this.fillScreen = fill;
         if (mediaType == MediaType.IMAGE && imageView != null) {
-            imageView.setScaleType(fill
-                    ? ImageView.ScaleType.CENTER_CROP
-                    : ImageView.ScaleType.FIT_CENTER);
+            applyImageMatrix();
             return;
         }
         MediaPlayer mp = this.mediaPlayer;
@@ -730,6 +732,53 @@ public final class CastPresentation extends Presentation implements SurfaceHolde
             } catch (Exception ignored) {
             }
         }
+    }
+
+    public void setPhotoRotation(int degrees) {
+        this.photoRotationDegrees = ((degrees % 360) + 360) % 360;
+        if (mediaType == MediaType.IMAGE && imageView != null) {
+            applyImageMatrix();
+        }
+    }
+
+    private void applyImageMatrix() {
+        if (imageView == null || currentBitmap == null || currentBitmap.isRecycled()) {
+            return;
+        }
+        int deg = photoRotationDegrees;
+        if (deg == 0) {
+            imageView.setScaleType(fillScreen
+                    ? ImageView.ScaleType.CENTER_CROP
+                    : ImageView.ScaleType.FIT_CENTER);
+            return;
+        }
+        int vw = imageView.getWidth();
+        int vh = imageView.getHeight();
+        if (vw <= 0 || vh <= 0) {
+            int[] size = resolveTargetDisplaySize();
+            vw = size[0];
+            vh = size[1];
+        }
+        int bw = currentBitmap.getWidth();
+        int bh = currentBitmap.getHeight();
+        if (vw <= 0 || vh <= 0 || bw <= 0 || bh <= 0) {
+            return;
+        }
+        boolean swapped = (deg == 90 || deg == 270);
+        int effectiveW = swapped ? bh : bw;
+        int effectiveH = swapped ? bw : bh;
+        float scaleX = (float) vw / (float) effectiveW;
+        float scaleY = (float) vh / (float) effectiveH;
+        float scale = fillScreen ? Math.max(scaleX, scaleY) : Math.min(scaleX, scaleY);
+
+        Matrix matrix = new Matrix();
+        matrix.postTranslate(-bw / 2f, -bh / 2f);
+        matrix.postRotate(deg);
+        matrix.postScale(scale, scale);
+        matrix.postTranslate(vw / 2f, vh / 2f);
+
+        imageView.setScaleType(ImageView.ScaleType.MATRIX);
+        imageView.setImageMatrix(matrix);
     }
 
     public List<AudioTrackOption> getAudioTracks() {
